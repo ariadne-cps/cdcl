@@ -1,0 +1,158 @@
+/***************************************************************************
+ *            benchmarks/benchmark_cdcl_portfolio.cpp
+ *
+ *  Copyright  2026  Luca Geretti
+ *
+ ****************************************************************************/
+
+/*
+ *  This file is part of Ariadne CDCL.
+ *
+ *  Ariadne CDCL is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  Ariadne CDCL is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with Ariadne CDCL. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/** @file benchmarks/benchmark_cdcl_portfolio.cpp
+ *  @brief Independent CDCL portfolio versus sequential search.
+ */
+
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "cdcl/cdcl_solver.hpp"
+#include "threading/thread_pool.hpp"
+#include "threading/thread_manager.hpp"
+#include "threading/threading_command_line_interface.hpp"
+
+#include "ariadne-benchmarking.hpp"
+
+using namespace Ariadne;
+namespace Bench = Ariadne::Benchmarking;
+
+namespace {
+
+std::vector<BooleanClause> make_pigeonhole(SizeType pigeons, SizeType holes) {
+    std::vector<BooleanClause> clauses;
+    for (SizeType p = 0u; p < pigeons; ++p) {
+        BooleanClause choice;
+        for (SizeType h = 0u; h < holes; ++h) {
+            choice.emplace_back(p * holes + h);
+            for (SizeType other = h + 1u; other < holes; ++other) {
+                clauses.push_back({BooleanLiteral(p * holes + h, false),
+                                   BooleanLiteral(p * holes + other, false)});
+            }
+        }
+        clauses.push_back(std::move(choice));
+    }
+    for (SizeType h = 0u; h < holes; ++h) {
+        for (SizeType p = 0u; p < pigeons; ++p) {
+            for (SizeType q = p + 1u; q < pigeons; ++q) {
+                clauses.push_back({BooleanLiteral(p * holes + h, false),
+                                   BooleanLiteral(q * holes + h, false)});
+            }
+        }
+    }
+    return clauses;
+}
+
+Bool satisfies(const std::vector<BooleanClause>& clauses, const CdclAssignment& model) {
+    for (const auto& clause: clauses) {
+        Bool any = false;
+        for (auto literal: clause) {
+            any = any or (model.at(literal.variable()) == std::optional<Bool>(literal.positive()));
+        }
+        if (not any) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+int main(int argc, const char* argv[]) {
+    try {
+        Bench::Parameter<unsigned> holes("holes", "Pigeonhole size", {3u, 4u, 5u});
+        Bench::Parameter<unsigned> excess("excess", "Extra pigeons (0=SAT, 1=UNSAT)", {0u, 1u});
+        Bench::Parameter<unsigned> lanes("lanes", "Portfolio lanes including caller (0=baseline)", {0u, 1u, 2u, 4u, 8u, 16u});
+        Bench::Parameter<unsigned> samples("samples", "Measured runs", {5u});
+        Bench::Matrix matrix;
+        matrix.add(holes).add(excess).add(lanes).add(samples);
+
+        Bench::CommandLine cli;
+        ThreadManager::instance();
+        cli.add(threading_command_line_contribution());
+        cli.add_parameters(matrix);
+        if (not cli.acquire(Bench::arguments(argc, argv))) {
+            return 0;
+        }
+
+        Bench::Runner runner(cli, matrix.combinations());
+        Bench::Report report("CDCL portfolio (construction + solve, nanoseconds)", cli.summary_fields());
+        report.set_parameter_header(matrix.header());
+        report.set_dimension_columns({{"Holes"}, {"Excess"}, {"Lanes"}, {"Samples"}});
+        report.set_table_options(Bench::TableOptions::ruled());
+        matrix.for_each([&](const Bench::Configuration& configuration) {
+            const SizeType h = configuration.value(holes);
+            const SizeType e = configuration.value(excess);
+            const SizeType l = configuration.value(lanes);
+            const unsigned n = configuration.value(samples);
+            if (h == 0u || h > 32u || e > 1u || l > 64u || n == 0u) {
+                throw std::invalid_argument("Invalid portfolio benchmark parameters");
+            }
+            const auto clauses = make_pigeonhole(h + e, h);
+            const SizeType variables = (h + e) * h;
+            ThreadPool pool(l == 0u ? 0u : l - 1u);
+            CdclSolveStatus status = CdclSolveStatus::UNKNOWN;
+            CdclAssignment model;
+            runner.configuration_started(configuration);
+            const Bench::Samples durations = runner.run(
+                "construct-and-solve", n,
+                [&] {
+                    status = CdclSolveStatus::UNKNOWN;
+                    model.clear();
+                },
+                [&] {
+                    if (l == 0u) {
+                        CdclSolver solver(variables, clauses);
+                        status = solver.solve();
+                        if (status == CdclSolveStatus::SAT) {
+                            model = solver.assignment();
+                        }
+                    } else {
+                        auto result = solve_cdcl_portfolio(pool, variables, clauses, l);
+                        status = result.status;
+                        model = std::move(result.assignment);
+                    }
+                },
+                [&] {
+                    const auto expected = e == 0u ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT;
+                    if (status != expected ||
+                        (status == CdclSolveStatus::SAT && (model.size() != variables || not satisfies(clauses, model)))) {
+                        throw std::runtime_error("Invalid CDCL portfolio result");
+                    }
+                });
+            report.add_row({std::to_string(h), std::to_string(e), std::to_string(l), std::to_string(n)},
+                           Bench::summarize(durations));
+            runner.configuration_completed(configuration);
+        });
+        report.print();
+        return 0;
+    } catch (const std::exception& error) {
+        LOGGING_PRINTLN("benchmark_cdcl_portfolio: " << error.what())
+        return 1;
+    }
+}

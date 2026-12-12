@@ -167,3 +167,24 @@ CTest runs with `--concise`. The direct testing dependency and the
 utility, threading and configuration submodules are aligned to the shared
 dependency commits; the complete C++ test target and Python bindings retain
 their original build inclusion.
+
+### 2026-12-12 - Independent parallel pure-CNF portfolio
+
+The first parallel strategy is an opt-in portfolio using Threading's
+`parallel_first_result` on a caller-supplied pool. Lane zero preserves the
+original false-first, ascending decision order; other lanes alternate polarity
+and rotate the starting variable. Every lane runs a complete solver with a
+private implication trail, watched lists and learned-clause database, sharing
+only the immutable input CNF. A definitive SAT or UNSAT result wins; cooperative
+cancellation yields UNKNOWN and never establishes UNSAT. All lanes are joined
+before returning. Winning-lane statistics are not aggregate portfolio work.
+The original sequential solve and its theory callbacks remain unchanged by
+default. Cancellation is checked between propagation/search steps, not inside
+a propagation sweep. No clause sharing or theory parallelism is introduced.
+
+The portfolio benchmark compares the existing sequential solver (lanes=0)
+with one or more lanes on both SAT and UNSAT pigeonhole formulas. Pool creation
+and CNF generation are outside timing; construction, solve, model extraction
+and joining are inside timing. Verify every measured model outside timing.
+No speedup is assumed. Further work includes structured and random CNF families,
+aggregate work counters, cancellation latency and SMT worker-local theory state.

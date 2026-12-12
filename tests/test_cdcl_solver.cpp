@@ -32,6 +32,7 @@
 
 #include "cdcl/cdcl_solver.hpp"
 #include "logging/test_runner.hpp"
+#include "threading/thread_pool.hpp"
 
 #include "ariadne-testing.hpp"
 
@@ -69,6 +70,67 @@ class DisjunctionTheory : public CdclTheory {
 class TestCdclSolver : public Ariadne::Testing::ContextFixture {
   public:
     using ContextFixture::ContextFixture;
+
+    Void test_cdcl_portfolio() {
+        for (SizeType workers: {0u, 3u}) {
+            ThreadPool pool(workers);
+            for (SizeType seed = 0u; seed < 128u; ++seed) {
+                std::vector<Clause> clauses;
+                for (SizeType j = 0u; j < 9u; ++j) {
+                    SizeType code = (seed * 29u + j * 17u + seed * j * 3u) % 512u;
+                    Clause clause;
+                    for (SizeType k = 0u; k < 3u; ++k) {
+                        clause.emplace_back((code >> (3u * k)) % 4u,
+                                            ((code >> (3u * k + 2u)) & 1u) != 0u);
+                    }
+                    clauses.push_back(clause);
+                }
+                Bool expected_sat = false;
+                for (SizeType bits = 0u; bits < 16u; ++bits) {
+                    Bool all = true;
+                    for (const auto& clause: clauses) {
+                        Bool any = false;
+                        for (auto literal: clause) {
+                            any = any or ((((bits >> literal.variable()) & 1u) != 0u) == literal.positive());
+                        }
+                        all = all and any;
+                    }
+                    expected_sat = expected_sat or all;
+                }
+                const auto result = solve_cdcl_portfolio(pool, 4u, clauses);
+                ARIADNE_TESTING_PROVE(result.status == (expected_sat ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT));
+                ARIADNE_TESTING_PROVE(result.winning_lane.has_value());
+                if (expected_sat) {
+                    ARIADNE_TESTING_PROVE(result.assignment.size() == 4u);
+                    for (const auto& clause: clauses) {
+                        Bool any = false;
+                        for (auto literal: clause) {
+                            any = any or (result.assignment[literal.variable()] == std::optional<Bool>(literal.positive()));
+                        }
+                        ARIADNE_TESTING_PROVE(any);
+                    }
+                } else {
+                    ARIADNE_TESTING_PROVE(result.assignment.empty());
+                }
+            }
+            const std::vector<Clause> empty;
+            const std::vector<Clause> contradiction{{}};
+            ARIADNE_TESTING_PROVE(solve_cdcl_portfolio(pool, 0u, empty).status == CdclSolveStatus::SAT);
+            ARIADNE_TESTING_PROVE(solve_cdcl_portfolio(pool, 0u, contradiction).status == CdclSolveStatus::UNSAT);
+            std::stop_source stop;
+            stop.request_stop();
+            const auto cancelled = solve_cdcl_portfolio(pool, 1u, empty, 0u,
+                std::numeric_limits<SizeType>::max(), stop.get_token());
+            ARIADNE_TESTING_PROVE(cancelled.status == CdclSolveStatus::UNKNOWN);
+            ARIADNE_TESTING_PROVE(not cancelled.winning_lane.has_value());
+            CdclSolver cancelled_solver(1u, empty);
+            ARIADNE_TESTING_PROVE(cancelled_solver.solve_boolean(stop.get_token()) == CdclSolveStatus::UNKNOWN);
+            CdclSolver positive_solver(2u, empty);
+            ARIADNE_TESTING_PROVE(positive_solver.solve_boolean({}, 1u, true) == CdclSolveStatus::SAT);
+            const auto positive_model = positive_solver.assignment();
+            ARIADNE_TESTING_PROVE(positive_model == CdclAssignment({true, true}));
+        }
+    }
 
     Void test_cdcl_solver() {
         {
@@ -251,5 +313,6 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
 int main(int argc, char **argv) {
     ARIADNE_TESTING_SUITE("test_cdcl_solver");
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_solver);
+    ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_portfolio);
     return Ariadne::Testing::run_logging_suite(ariadne_test_suite, argc, argv);
 }

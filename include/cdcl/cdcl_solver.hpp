@@ -31,12 +31,15 @@
 
 #include <functional>
 #include <optional>
+#include <stop_token>
 #include <vector>
 
 #include "cdcl/cdcl_state.hpp"
 #include "cdcl/cdcl_theory.hpp"
 
 namespace Ariadne {
+
+class ThreadPool;
 
 //! The complete-assignment callback must certify a model to return CERTIFIED.
 //! REJECTED means proven infeasible; UNKNOWN means inconclusive.
@@ -66,6 +69,13 @@ class CdclSolver : protected CdclState {
     CdclSolveStatus solve(
         CdclTheory* theory = nullptr,
         const CdclCompletionCallback& complete = {});
+
+    /** @brief Solve pure CNF with cancellation and a rotated decision order.
+     *  @details Cancellation returns UNKNOWN, never UNSAT. The solver is single-shot.
+     */
+    CdclSolveStatus solve_boolean(std::stop_token stop = {},
+                                  SizeType decision_offset = 0u,
+                                  Bool positive_first = false);
 
     /** @brief Return the current Boolean assignment after search. */
     CdclAssignment assignment() const;
@@ -101,11 +111,37 @@ class CdclSolver : protected CdclState {
     std::optional<SearchOutcome> _propagate_child_outcome(
         const SearchOutcome& outcome, SizeType parent_level);
 
+    /** @brief Choose the next variable in the configured cyclic decision order. */
+    SizeType _select_decision_variable() const;
+
+    std::stop_token _stop;
+    SizeType _decision_offset = 0u;
+    Bool _positive_first = false;
     CdclTheory* _theory = nullptr;
     CdclCompletionCallback _complete;
     Bool _encountered_unknown = false;
     Bool _already_solved = false;
 };
+
+/** @brief Result of an independent pure-CNF portfolio search. */
+struct CdclPortfolioResult {
+    CdclSolveStatus status = CdclSolveStatus::UNKNOWN;
+    CdclAssignment assignment;
+    CdclStatistics statistics;
+    std::optional<SizeType> winning_lane;
+};
+
+/** @brief Race complete independent CNF solvers on an existing Threading pool.
+ *  @details Zero lanes uses pool capacity plus the calling thread. Each lane
+ *  owns its trail, watches and learned clauses. Statistics describe only the
+ *  winning lane; a cancelled portfolio has no winner. The formula must remain
+ *  immutable until return. No theory callback is used.
+ */
+CdclPortfolioResult solve_cdcl_portfolio(
+    ThreadPool& pool, SizeType variable_count,
+    const std::vector<BooleanClause>& clauses, SizeType lanes = 0u,
+    SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
+    std::stop_token stop = {});
 
 } // namespace Ariadne
 #endif // ARIADNE_CDCL_SOLVER_HPP

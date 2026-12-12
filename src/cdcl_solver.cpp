@@ -28,8 +28,11 @@
 
 #include "cdcl/cdcl_solver.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
+
+#include "threading/parallel_first.hpp"
 
 namespace Ariadne {
 
@@ -60,11 +63,42 @@ CdclSolveStatus CdclSolver::solve(
     _encountered_unknown = false;
 
     SearchOutcome outcome = this->_search_boolean();
+    if (_stop.stop_requested()) {
+        return CdclSolveStatus::UNKNOWN;
+    }
     if (outcome.found) {
         return CdclSolveStatus::SAT;
     }
     return _encountered_unknown ? CdclSolveStatus::UNKNOWN
                                 : CdclSolveStatus::UNSAT;
+}
+
+CdclSolveStatus CdclSolver::solve_boolean(
+    std::stop_token stop, SizeType decision_offset, Bool positive_first) {
+    if (_already_solved) {
+        throw std::logic_error("CdclSolver supports one solve per instance");
+    }
+    _stop = stop;
+    _decision_offset = _variable_count == 0u ? 0u : decision_offset % _variable_count;
+    _positive_first = positive_first;
+    return this->solve();
+}
+
+SizeType CdclSolver::_select_decision_variable() const {
+    if (_decision_offset == 0u) {
+        return this->_next_unassigned_variable();
+    }
+    for (SizeType i = _decision_offset; i < _variable_count; ++i) {
+        if (_assignment[i].value < 0) {
+            return i;
+        }
+    }
+    for (SizeType i = 0u; i < _decision_offset; ++i) {
+        if (_assignment[i].value < 0) {
+            return i;
+        }
+    }
+    return _variable_count;
 }
 
 CdclSolver::SearchOutcome CdclSolver::_handle_conflict(
@@ -100,6 +134,9 @@ CdclSolver::SearchOutcome CdclSolver::_handle_conflict(
 
 std::optional<CdclSolver::SearchOutcome> CdclSolver::_propagate_child_outcome(
     const SearchOutcome& outcome, SizeType parent_level) {
+    if (_stop.stop_requested()) {
+        return SearchOutcome::exhausted();
+    }
     if (outcome.found) {
         return outcome;
     }
@@ -113,11 +150,17 @@ std::optional<CdclSolver::SearchOutcome> CdclSolver::_propagate_child_outcome(
 }
 
 CdclSolver::SearchOutcome CdclSolver::_search_boolean() {
+    if (_stop.stop_requested()) {
+        return SearchOutcome::exhausted();
+    }
     if (not this->_unit_propagate()) {
         return this->_handle_conflict(*_last_boolean_conflict_clause, false);
     }
 
-    SizeType variable = this->_next_unassigned_variable();
+    if (_stop.stop_requested()) {
+        return SearchOutcome::exhausted();
+    }
+    SizeType variable = this->_select_decision_variable();
     if (_theory != nullptr) {
         CdclAssignment current = this->assignment();
         CdclTheoryFeedback feedback = _theory->check_partial(current);
@@ -148,7 +191,7 @@ CdclSolver::SearchOutcome CdclSolver::_search_boolean() {
     SizeType parent_level = this->_decision_level();
 
     this->_push_decision_level();
-    this->_assign_literal(BooleanLiteral(variable, false));
+    this->_assign_literal(BooleanLiteral(variable, _positive_first));
     SearchOutcome first = this->_search_boolean();
     if (auto outcome = this->_propagate_child_outcome(first, parent_level);
         outcome.has_value()) {
@@ -158,7 +201,7 @@ CdclSolver::SearchOutcome CdclSolver::_search_boolean() {
     this->_backtrack_to_level(parent_level);
     ++_cdcl_statistics.boolean_backtracks;
     this->_push_decision_level();
-    this->_assign_literal(BooleanLiteral(variable));
+    this->_assign_literal(BooleanLiteral(variable, not _positive_first));
     SearchOutcome second = this->_search_boolean();
     if (auto outcome = this->_propagate_child_outcome(second, parent_level);
         outcome.has_value()) {
@@ -168,6 +211,30 @@ CdclSolver::SearchOutcome CdclSolver::_search_boolean() {
     this->_backtrack_to_level(parent_level);
     ++_cdcl_statistics.boolean_backtracks;
     return SearchOutcome::exhausted();
+}
+
+CdclPortfolioResult solve_cdcl_portfolio(
+    ThreadPool& pool, SizeType variable_count,
+    const std::vector<BooleanClause>& clauses, SizeType lanes,
+    SizeType learned_clause_limit, std::stop_token stop) {
+    const SizeType available = pool.num_threads() + 1u;
+    const SizeType count = lanes == 0u ? available : std::min(lanes, available);
+    auto winner = parallel_first_result(
+        pool, count,
+        [&](SizeType lane, std::stop_token token) -> std::optional<CdclPortfolioResult> {
+            CdclSolver solver(variable_count, clauses, learned_clause_limit);
+            const auto status = solver.solve_boolean(token, lane / 2u, lane % 2u != 0u);
+            if (status == CdclSolveStatus::UNKNOWN) {
+                return std::nullopt;
+            }
+            CdclAssignment model;
+            if (status == CdclSolveStatus::SAT) {
+                model = solver.assignment();
+            }
+            return CdclPortfolioResult{status, std::move(model), solver.statistics(), lane};
+        },
+        count, stop);
+    return winner ? std::move(*winner) : CdclPortfolioResult{};
 }
 
 } // namespace Ariadne
