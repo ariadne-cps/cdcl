@@ -282,3 +282,41 @@ against the previous fixed-prefix measurements, including a fresh baseline.
 No specific Pigeonhole symmetry rule is built into the algorithm. Tests retain
 all previous cases and add truth-table comparisons, preparation SAT/UNSAT,
 non-power-of-two target, exhaustive scheduled UNSAT and pre-cancellation.
+
+### 2026-12-12 - Adaptive benchmark and aggregate work instrumentation
+
+The adaptive benchmark (21 measured samples, 3 warm-ups, UNSAT pigeonhole)
+showed best median wall times of 4.089 ms (8 holes, 8 lanes, target 8)
+and 28.948 ms (9 holes, 8 lanes, target 16), versus respective one-lane
+portfolio times of 10.115 and 48.361 ms: overall speedups of 2.47x and
+1.67x. The previous best static times, from a separate session, were
+5.330 and 30.032 ms. One-lane adaptive times at the same targets were
+21.738 and 160.366 ms, giving within-strategy speedups of 5.32x and 5.54x.
+Preparation took 39.5 and 106.5 us, below 1% of total wall time in both
+best configurations. Across the tested targets all retained counts equaled
+the target, pruned counts were zero and probe counts were 2*target-1:
+branching only on unassigned variables avoided the trivial incompatible
+fixed prefixes. This does not imply that propagation prunes no work;
+it avoids branching on already implied values. Larger frontiers increased
+single-lane elapsed time and did not improve the best parallel results.
+
+The elapsed times do not establish how much extra work comes from learning
+loss, duplicated propagation, construction or imbalanced search. Before
+adding clause sharing, add opt-in aggregate work diagnostics across every
+started search, including cancelled portfolio/partition jobs. Count searches,
+statuses, decisions, propagations, conflicts and learned clauses; measure
+summed construction time (including prefix CNF copying), summed search time
+and longest combined job. The summed durations are elapsed job times, not
+CPU times, and do not include adaptive preparation or destruction/model
+extraction. The longest job is not the maximum total load per worker.
+No clock calls or locking occur in uninstrumented jobs. Updates are serialized
+once per job, not per conflict. Preserve existing winner-only statistics.
+The benchmark --work 1 reports medians of aggregate diagnostics over measured
+samples, excluding warm-ups; --work 0 preserves ordinary timing. Tests verify
+aggregation, reset, single-lane consistency and pre-cancellation.
+
+Next experiment: selective clause sharing, with particular care for clauses
+learned under root-unit assumptions. A local learned clause C in a prefix P
+is not generally implied by the original formula F; only (not P or C) is
+necessarily implied by F. A shared clause must be globally justified, not
+merely short in the restricted CNF. Do not export unguarded local clauses.

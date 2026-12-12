@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -215,17 +216,77 @@ CdclSolver::SearchOutcome CdclSolver::_search_boolean() {
     return SearchOutcome::exhausted();
 }
 
+void CdclWorkStatistics::record(
+    const CdclStatistics& statistics, CdclSolveStatus status,
+    std::chrono::nanoseconds construction, std::chrono::nanoseconds search) {
+    ++searches;
+    if (status == CdclSolveStatus::SAT) {
+        ++sat;
+    } else if (status == CdclSolveStatus::UNSAT) {
+        ++unsat;
+    } else {
+        ++unknown;
+    }
+    decisions += statistics.boolean_decisions;
+    propagations += statistics.boolean_propagations;
+    conflicts += statistics.boolean_conflicts;
+    learned_clauses += statistics.learned_clauses;
+    construction_time += construction;
+    search_time += search;
+    longest_search_time = std::max(longest_search_time, construction + search);
+}
+
+namespace {
+
+// No clock calls or synchronization in the ordinary, uninstrumented path.
+// Record once per search, not per decision or propagation.
+class WorkRecorder {
+  public:
+    using Clock = std::chrono::steady_clock;
+
+    explicit WorkRecorder(CdclWorkStatistics* output) : _output(output) {
+        if (_output != nullptr) {
+            *_output = {};
+        }
+    }
+
+    Clock::time_point stamp() const {
+        return _output != nullptr ? Clock::now() : Clock::time_point{};
+    }
+
+    void record(const CdclSolver& solver, CdclSolveStatus status,
+                Clock::time_point start, Clock::time_point search_start) {
+        if (_output != nullptr) {
+            const auto finish = Clock::now();
+            const auto construction = std::chrono::duration_cast<std::chrono::nanoseconds>(search_start - start);
+            const auto search = std::chrono::duration_cast<std::chrono::nanoseconds>(finish - search_start);
+            std::lock_guard lock(_mutex);
+            _output->record(solver.statistics(), status, construction, search);
+        }
+    }
+
+  private:
+    CdclWorkStatistics* _output;
+    std::mutex _mutex;
+};
+
+} // namespace
+
 CdclPortfolioResult solve_cdcl_portfolio(
     ThreadPool& pool, SizeType variable_count,
     const std::vector<BooleanClause>& clauses, SizeType lanes,
-    SizeType learned_clause_limit, std::stop_token stop) {
+    SizeType learned_clause_limit, std::stop_token stop, CdclWorkStatistics* work) {
+    WorkRecorder recorder(work);
     const SizeType available = pool.num_threads() + 1u;
     const SizeType count = lanes == 0u ? available : std::min(lanes, available);
     auto winner = parallel_first_result(
         pool, count,
         [&](SizeType lane, std::stop_token token) -> std::optional<CdclPortfolioResult> {
+            const auto start = recorder.stamp();
             CdclSolver solver(variable_count, clauses, learned_clause_limit);
+            const auto search_start = recorder.stamp();
             const auto status = solver.solve_boolean(token, lane / 2u, lane % 2u != 0u);
+            recorder.record(solver, status, start, search_start);
             if (status == CdclSolveStatus::UNKNOWN) {
                 return std::nullopt;
             }
@@ -242,7 +303,8 @@ CdclPortfolioResult solve_cdcl_portfolio(
 CdclPartitionResult solve_cdcl_partitioned(
     ThreadPool& pool, SizeType variable_count,
     const std::vector<BooleanClause>& clauses, SizeType split_depth,
-    SizeType lanes, SizeType learned_clause_limit, std::stop_token stop) {
+    SizeType lanes, SizeType learned_clause_limit, std::stop_token stop, CdclWorkStatistics* work) {
+    WorkRecorder recorder(work);
     if (split_depth > variable_count ||
         split_depth >= std::numeric_limits<SizeType>::digits) {
         throw std::invalid_argument("Invalid CDCL partition depth");
@@ -258,13 +320,16 @@ CdclPartitionResult solve_cdcl_partitioned(
         [&](SizeType partition, std::stop_token token) -> std::optional<Witness> {
             // Assumptions are root unit clauses in a private formula. In
             // particular, learned clauses are only valid within this prefix.
+            const auto start = recorder.stamp();
             auto restricted = clauses;
             for (SizeType variable = 0u; variable < split_depth; ++variable) {
                 const Bool positive = ((partition >> (split_depth - 1u - variable)) & 1u) != 0u;
                 restricted.push_back({BooleanLiteral(variable, positive)});
             }
             CdclSolver solver(variable_count, restricted, learned_clause_limit);
+            const auto search_start = recorder.stamp();
             const auto status = solver.solve_boolean(token);
+            recorder.record(solver, status, start, search_start);
             if (status == CdclSolveStatus::SAT) {
                 return Witness{solver.assignment(), partition};
             }
@@ -328,7 +393,8 @@ struct PartitionPrefix {
 CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
     ThreadPool& pool, SizeType variable_count,
     const std::vector<BooleanClause>& clauses, SizeType target_partitions,
-    SizeType lanes, SizeType learned_clause_limit, std::stop_token stop) {
+    SizeType lanes, SizeType learned_clause_limit, std::stop_token stop, CdclWorkStatistics* work) {
+    WorkRecorder recorder(work);
     if (target_partitions == 0u) {
         throw std::invalid_argument("CDCL target partition count must be positive");
     }
@@ -418,12 +484,15 @@ CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
     auto winner = parallel_first_result(
         pool, frontier.size(),
         [&](SizeType index, std::stop_token token) -> std::optional<CdclAssignment> {
+            const auto start = recorder.stamp();
             auto restricted = clauses;
             for (auto literal: frontier[index].decisions) {
                 restricted.push_back({literal});
             }
             CdclSolver solver(variable_count, restricted, learned_clause_limit);
+            const auto search_start = recorder.stamp();
             const auto status = solver.solve_boolean(token);
+            recorder.record(solver, status, start, search_start);
             if (status == CdclSolveStatus::SAT) {
                 return solver.assignment();
             }

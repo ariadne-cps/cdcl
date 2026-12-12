@@ -272,18 +272,37 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                 {BooleanLiteral(2u), BooleanLiteral(3u, false)},
                 {BooleanLiteral(2u, false), BooleanLiteral(3u, false)}
             };
-            const auto scheduled = solve_cdcl_adaptive_partitioned(pool, 4u, late_unsat, 3u);
+            CdclWorkStatistics work;
+            const auto scheduled = solve_cdcl_adaptive_partitioned(pool, 4u, late_unsat, 3u, 0u,
+                std::numeric_limits<SizeType>::max(), {}, &work);
             ARIADNE_TESTING_PROVE(scheduled.status == CdclSolveStatus::UNSAT);
             ARIADNE_TESTING_PROVE(scheduled.partition_count == 3u);
             ARIADNE_TESTING_PROVE(scheduled.unsatisfiable_partitions == 3u);
             ARIADNE_TESTING_PROVE(scheduled.pruned_partitions == 0u);
+            ARIADNE_TESTING_PROVE(work.searches == 3u);
+            ARIADNE_TESTING_PROVE(work.unsat == 3u);
+            ARIADNE_TESTING_PROVE(work.sat == 0u && work.unknown == 0u);
+            ARIADNE_TESTING_PROVE(work.conflicts > 0u && work.propagations > 0u);
+            ARIADNE_TESTING_PROVE(work.longest_search_time <= work.construction_time + work.search_time);
+            const auto fixed = solve_cdcl_partitioned(pool, 4u, late_unsat, 2u, 0u,
+                std::numeric_limits<SizeType>::max(), {}, &work);
+            ARIADNE_TESTING_PROVE(fixed.status == CdclSolveStatus::UNSAT);
+            ARIADNE_TESTING_PROVE(work.searches == 4u && work.unsat == 4u);
+            const auto portfolio = solve_cdcl_portfolio(pool, 4u, late_unsat, 1u,
+                std::numeric_limits<SizeType>::max(), {}, &work);
+            ARIADNE_TESTING_PROVE(portfolio.status == CdclSolveStatus::UNSAT);
+            ARIADNE_TESTING_PROVE(work.searches == 1u && work.unsat == 1u);
+            ARIADNE_TESTING_PROVE(work.decisions == portfolio.statistics.boolean_decisions);
+            ARIADNE_TESTING_PROVE(work.learned_clauses == portfolio.statistics.learned_clauses);
+            ARIADNE_TESTING_PROVE(work.conflicts == portfolio.statistics.boolean_conflicts);
 
             ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
                 solve_cdcl_adaptive_partitioned(pool, 4u, empty, 0u));
             std::stop_source stop;
             stop.request_stop();
             const auto cancelled = solve_cdcl_adaptive_partitioned(pool, 4u, empty, 8u, 0u,
-                std::numeric_limits<SizeType>::max(), stop.get_token());
+                std::numeric_limits<SizeType>::max(), stop.get_token(), &work);
+            ARIADNE_TESTING_PROVE(work.searches == 0u && work.conflicts == 0u);
             ARIADNE_TESTING_PROVE(cancelled.status == CdclSolveStatus::UNKNOWN);
             ARIADNE_TESTING_PROVE(cancelled.propagation_probes == 0u);
             ARIADNE_TESTING_PROVE(cancelled.unsatisfiable_partitions == 0u);

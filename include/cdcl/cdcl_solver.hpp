@@ -124,6 +124,34 @@ class CdclSolver : protected CdclState {
     Bool _already_solved = false;
 };
 
+/** @brief Additive diagnostics across all started CDCL searches, including cancelled ones.
+ *  @details Construction includes prefix formula copying when applicable.
+ *  Elapsed times are summed across searches, not CPU times; they can exceed
+ *  overall wall time. Preparation, model extraction and destruction are not
+ *  included. The longest search includes construction and solving.
+ */
+struct CdclWorkStatistics {
+    SizeType searches = 0u;
+    SizeType sat = 0u;
+    SizeType unsat = 0u;
+    SizeType unknown = 0u;
+    SizeType decisions = 0u;
+    SizeType propagations = 0u;
+    SizeType conflicts = 0u;
+    SizeType learned_clauses = 0u;
+    std::chrono::nanoseconds construction_time{};
+    std::chrono::nanoseconds search_time{};
+    std::chrono::nanoseconds longest_search_time{};
+
+    /** @brief Accumulate a completed or interrupted search (not thread-safe). */
+    void record(const CdclStatistics& statistics, CdclSolveStatus status,
+                std::chrono::nanoseconds construction, std::chrono::nanoseconds search);
+};
+
+// Optional work outputs on parallel APIs are reset at entry and aggregated
+// after each job. The caller must not access the output until return or share
+// it across concurrent invocations. A null output disables timing/aggregation.
+
 /** @brief Result of an independent pure-CNF portfolio search. */
 struct CdclPortfolioResult {
     CdclSolveStatus status = CdclSolveStatus::UNKNOWN;
@@ -142,7 +170,7 @@ CdclPortfolioResult solve_cdcl_portfolio(
     ThreadPool& pool, SizeType variable_count,
     const std::vector<BooleanClause>& clauses, SizeType lanes = 0u,
     SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
-    std::stop_token stop = {});
+    std::stop_token stop = {}, CdclWorkStatistics* work = nullptr);
 
 /** @brief Result of a disjoint decision-prefix search. */
 struct CdclPartitionResult {
@@ -168,7 +196,7 @@ CdclPartitionResult solve_cdcl_partitioned(
     const std::vector<BooleanClause>& clauses, SizeType split_depth,
     SizeType lanes = 0u,
     SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
-    std::stop_token stop = {});
+    std::stop_token stop = {}, CdclWorkStatistics* work = nullptr);
 
 /** @brief Result and preparation diagnostics for propagation-guided partitioning. */
 struct CdclAdaptivePartitionResult {
@@ -197,7 +225,7 @@ CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
     const std::vector<BooleanClause>& clauses, SizeType target_partitions,
     SizeType lanes = 0u,
     SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
-    std::stop_token stop = {});
+    std::stop_token stop = {}, CdclWorkStatistics* work = nullptr);
 
 } // namespace Ariadne
 #endif // ARIADNE_CDCL_SOLVER_HPP
