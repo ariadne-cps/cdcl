@@ -188,3 +188,20 @@ and CNF generation are outside timing; construction, solve, model extraction
 and joining are inside timing. Verify every measured model outside timing.
 No speedup is assumed. Further work includes structured and random CNF families,
 aggregate work counters, cancellation latency and SMT worker-local theory state.
+
+### 2026-12-12 - Duplicate-literal conflict analysis and watches
+
+The new portfolio differential test exposed an existing CDCL bug under
+AddressSanitizer in the one-lane path: first-UIP pivot search could advance
+past the reverse end of the implication trail. Repeated occurrences of a
+literal could make a single decision look like multiple current-level
+literals. The initial conflict clause is now deduplicated before resolution,
+and pivot search checks its end and reports an invariant violation rather than
+reading outside the trail. The same issue revealed a propagation weakness:
+watch initialization and relocation must select distinct literal values,
+not just different positions. A repeated-only clause remains a unit clause.
+Original CNF storage, clause indices and the portfolio test inputs are
+unchanged. Targeted regressions cover duplicate initial watches, duplicate
+relocation candidates, and a repeated-literal theory conflict with a single
+current-level decision. This is a shared sequential CDCL correctness fix,
+not a change to Threading or a relaxation of the differential oracle.

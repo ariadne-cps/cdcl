@@ -207,6 +207,53 @@ class TestCdclState : public Ariadne::Testing::ContextFixture {
         ARIADNE_TESTING_PROVE(repeated._assignment[1u].value < 0);
         ARIADNE_TESTING_PROVE(repeated._cdcl_statistics.boolean_propagations == 1u);
 
+        ARIADNE_TESTING_NOTE("Duplicate literals must not occupy both watches");
+        const std::vector<Clause> duplicate_binary{
+            {BooleanLiteral(1u), BooleanLiteral(1u), BooleanLiteral(0u)}
+        };
+        CoreProbe duplicate_watch(2u, duplicate_binary);
+        ARIADNE_TESTING_PROVE(duplicate_watch._unit_propagate());
+        duplicate_watch._push_decision_level();
+        duplicate_watch._assign_literal(BooleanLiteral(0u, false));
+        ARIADNE_TESTING_PROVE(duplicate_watch._unit_propagate());
+        ARIADNE_TESTING_PROVE(duplicate_watch._assignment[1u].value == 1);
+        duplicate_watch._backtrack_to_level(0u);
+        duplicate_watch._push_decision_level();
+        duplicate_watch._assign_literal(BooleanLiteral(1u, false));
+        ARIADNE_TESTING_PROVE(duplicate_watch._unit_propagate());
+        ARIADNE_TESTING_PROVE(duplicate_watch._assignment[0u].value == 1);
+
+        ARIADNE_TESTING_NOTE("Watch relocation must skip copies of the other watch");
+        const std::vector<Clause> duplicate_ternary{
+            {BooleanLiteral(0u), BooleanLiteral(1u), BooleanLiteral(1u), BooleanLiteral(2u)}
+        };
+        CoreProbe duplicate_move(3u, duplicate_ternary);
+        ARIADNE_TESTING_PROVE(duplicate_move._unit_propagate());
+        duplicate_move._push_decision_level();
+        duplicate_move._assign_literal(BooleanLiteral(0u, false));
+        ARIADNE_TESTING_PROVE(duplicate_move._unit_propagate());
+        duplicate_move._push_decision_level();
+        duplicate_move._assign_literal(BooleanLiteral(2u, false));
+        ARIADNE_TESTING_PROVE(duplicate_move._unit_propagate());
+        ARIADNE_TESTING_PROVE(duplicate_move._assignment[1u].value == 1);
+
+        ARIADNE_TESTING_NOTE("Repeated literals in a theory conflict count as one UIP");
+        CoreProbe duplicate_conflict(2u, none);
+        duplicate_conflict._push_decision_level();
+        duplicate_conflict._assign_literal(BooleanLiteral(0u, false));
+        duplicate_conflict._push_decision_level();
+        duplicate_conflict._assign_literal(BooleanLiteral(1u, false));
+        const SizeType duplicate_nogood = duplicate_conflict._add_learned_clause(
+            {BooleanLiteral(1u), BooleanLiteral(1u), BooleanLiteral(0u)}, true);
+        ARIADNE_TESTING_PROVE(not duplicate_conflict._unit_propagate());
+        const auto analysis = duplicate_conflict._analyze_boolean_conflict(duplicate_nogood);
+        const Clause expected_nogood{BooleanLiteral(1u), BooleanLiteral(0u)};
+        ARIADNE_TESTING_PROVE(analysis.learned_clause == expected_nogood);
+        ARIADNE_TESTING_PROVE(analysis.backjump_level == 1u);
+        duplicate_conflict._backtrack_to_level(analysis.backjump_level);
+        ARIADNE_TESTING_PROVE(duplicate_conflict._unit_propagate());
+        ARIADNE_TESTING_PROVE(duplicate_conflict._assignment[1u].value == 1);
+
         ARIADNE_TESTING_NOTE("Empty clause conflict");
         std::vector<Clause> empty{{}};
         CoreProbe contradictory(0u, empty);

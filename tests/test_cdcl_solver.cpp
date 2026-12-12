@@ -72,6 +72,13 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
     using ContextFixture::ContextFixture;
 
     Void test_cdcl_portfolio() {
+        // This formula previously watched x1 twice and could reach a conflict
+        // with two occurrences of the same unreasoned decision literal.
+        const std::vector<Clause> repeated{{BooleanLiteral(1u), BooleanLiteral(1u), BooleanLiteral(0u)}};
+        CdclSolver sequential(2u, repeated);
+        ARIADNE_TESTING_PROVE(sequential.solve() == CdclSolveStatus::SAT);
+        const auto repeated_model = sequential.assignment();
+        ARIADNE_TESTING_PROVE(repeated_model == CdclAssignment({false, true}));
         for (SizeType workers: {0u, 3u}) {
             ThreadPool pool(workers);
             for (SizeType seed = 0u; seed < 128u; ++seed) {

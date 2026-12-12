@@ -212,24 +212,33 @@ Bool CdclState::_process_pending_clause(SizeType clause_index) {
     }
 
     if (clause.size() >= 2u) {
-        // Choose two different literal positions, preferring non-false
-        // literals. This is intentionally delayed until after backjump.
-        std::array<SizeType, 2> watched{0u, 1u};
+        // Watches must refer to distinct literal values, not merely distinct
+        // positions: (x OR x OR y) must watch both x and y.
+        std::array<SizeType, 2> watched{0u, 0u};
         SizeType nonfalse = 0u;
         for (SizeType i = 0u; i < clause.size() and nonfalse < 2u; ++i) {
             BooleanLiteral literal = clause[i];
-            if (_assignment[literal.variable()].value < 0 or this->_literal_true(literal)) {
+            if ((_assignment[literal.variable()].value < 0 or this->_literal_true(literal)) and
+                (nonfalse == 0u or literal != clause[watched[0u]])) {
                 watched[nonfalse++] = i;
             }
         }
-        // The conflict guard above ensures at least one non-false literal:
-        // either a satisfying literal or an unassigned one was found.
+        // At least one non-false literal exists. If it is the only one,
+        // select a distinct false literal as the second watch when possible.
         if (nonfalse == 1u) {
-            watched[1u] = (watched[0u] == 0u ? 1u : 0u);
+            for (SizeType i = 0u; i < clause.size(); ++i) {
+                if (clause[i] != clause[watched[0u]]) {
+                    watched[1u] = i;
+                    break;
+                }
+            }
         }
-        _watched_positions[clause_index] = watched;
-        _watch_lists[this->_literal_watch_index(clause[watched[0u]])].push_back(clause_index);
-        _watch_lists[this->_literal_watch_index(clause[watched[1u]])].push_back(clause_index);
+        // A clause consisting of repetitions of one literal is a unit clause.
+        if (clause[watched[0u]] != clause[watched[1u]]) {
+            _watched_positions[clause_index] = watched;
+            _watch_lists[this->_literal_watch_index(clause[watched[0u]])].push_back(clause_index);
+            _watch_lists[this->_literal_watch_index(clause[watched[1u]])].push_back(clause_index);
+        }
     }
 
     if (not satisfied and only_one_distinct_unassigned) {
@@ -275,7 +284,8 @@ Bool CdclState::_unit_propagate() {
                 if (i == watched[0u] or i == watched[1u])
                     continue;
                 BooleanLiteral candidate = clause[i];
-                if (_assignment[candidate.variable()].value < 0 or this->_literal_true(candidate)) {
+                if (candidate != other_literal and
+                    (_assignment[candidate.variable()].value < 0 or this->_literal_true(candidate))) {
                     watched[slot] = i;
                     _watch_lists[this->_literal_watch_index(candidate)].push_back(index);
                     watchlist[position] = watchlist.back();
@@ -346,11 +356,19 @@ CdclState::ConflictAnalysis CdclState::_analyze_boolean_conflict(SizeType confli
     this->_bump_learned_clause_activity(conflict_clause_index);
     ConflictAnalysis analysis;
     const auto& conflict_clause = this->_clause(conflict_clause_index);
-    analysis.learned_clause.assign(conflict_clause.begin(), conflict_clause.end());
+    // A clause is a set of literals for resolution. Repeated occurrences of
+    // the same decision literal must count as a single UIP candidate.
+    analysis.learned_clause.reserve(conflict_clause.size());
+    for (BooleanLiteral literal: conflict_clause) {
+        if (std::find(analysis.learned_clause.begin(), analysis.learned_clause.end(), literal) ==
+            analysis.learned_clause.end()) {
+            analysis.learned_clause.push_back(literal);
+        }
+    }
 
     while (this->_current_level_literal_count(analysis.learned_clause) > 1u) {
-        auto iter = _trail.rbegin();
-        for (;;) {
+        Bool resolved = false;
+        for (auto iter = _trail.rbegin(); iter != _trail.rend(); ++iter) {
             SizeType pivot_variable = *iter;
             const AssignmentInfo& assignment = _assignment[pivot_variable];
             const Bool current_level =
@@ -367,9 +385,12 @@ CdclState::ConflictAnalysis CdclState::_analyze_boolean_conflict(SizeType confli
                     analysis.learned_clause,
                     this->_clause(reason_index),
                     pivot_variable);
+                resolved = true;
                 break;
             }
-            ++iter;
+        }
+        if (not resolved) {
+            throw std::logic_error("CDCL conflict analysis has no resolvable current-level pivot");
         }
     }
 
