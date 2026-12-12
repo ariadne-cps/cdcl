@@ -1,5 +1,5 @@
 include(CTest)
-foreach(TEST test_boolean_literal test_cdcl_state test_cdcl_theory test_cdcl_solver)
+foreach(TEST test_boolean_literal test_cdcl_state test_cdcl_theory test_cdcl_solver test_cdcl_benchmark_instances)
     add_executable(${TEST} ${TEST}.cpp)
     target_link_libraries(${TEST} PRIVATE ariadne-cdcl cdcl ariadne-testing)
     add_test(NAME ${TEST} COMMAND $<TARGET_FILE:${TEST}> --concise --logtonull)
@@ -11,4 +11,4 @@ foreach(TEST test_boolean_literal test_cdcl_state test_cdcl_theory test_cdcl_sol
     endif()
 endforeach()
 add_custom_target(tests)
-add_dependencies(tests test_boolean_literal test_cdcl_state test_cdcl_theory test_cdcl_solver)
+add_dependencies(tests test_boolean_literal test_cdcl_state test_cdcl_theory test_cdcl_solver test_cdcl_benchmark_instances)

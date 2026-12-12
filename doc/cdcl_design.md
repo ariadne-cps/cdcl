@@ -432,3 +432,36 @@ Benchmark --donate N enables dynamic splitting with maximum N donations
 strategies. Tests cover truth-table differential checks, SAT only in a
 donated branch, complete UNSAT, donation limits, no-worker execution, empty
 CNF, cancellation and exception wake-up. Existing tests remain intact.
+
+### 2026-12-12 - Dynamic donation measurements and broader benchmark suite
+
+The donation benchmark passed all functional CI jobs and sanitizers (Format
+excluded). At eight lanes and a limit of eight donations, UNSAT pigeonhole
+wall-time medians were 4.517 and 29.051 ms (8 and 9 holes), compared with
+one-lane portfolio 10.181 and 49.400 ms. These are not improvements over
+the best adaptive results from previous sessions (4.089 and 27.998 ms).
+At 9 holes and four lanes, limit eight, the longest job still occupied
+48.217 of 48.253 ms despite only 9074 conflicts versus 11829 for adaptive
+target eight. Larger donation limits increased inherited clauses without
+a reliable wall-time benefit. The results are specific to pigeonhole and
+do not justify choosing a global default strategy.
+
+Broaden the existing benchmark, preserving its old defaults and CLI.
+The family axis selects pigeonhole, tseitin, planted, random, or dimacs;
+the legacy holes axis represents instance size, and seed controls synthetic
+generation. Tseitin uses a cycle plus a matching (2*size vertices, 3*size
+edge variables, 8*size clauses); one flipped charge guarantees UNSAT.
+Planted 3-SAT repairs unsatisfied random clauses to guarantee a witness.
+Random 3-SAT has distinct variables per clause, at densities 4.0 and
+approximately 4.3; its verdict is not fixed in advance. The seeded generators
+are reproducible but not uniformly sampled from all possible cubic graphs
+or all planted formulas. Plain DIMACS files allow externally sourced CNFs
+with supplied expected verdicts or a cached untimed sequential reference.
+Unlabelled reference UNSAT is a differential check, not an independent
+certificate; tables mark these verdicts (ref). All SAT results are checked
+against the original CNF. No generator, parser, or reference search is
+included in measured time. Explicitly compare SAT and UNSAT, multiple
+seeds, multiple sizes and families before selecting defaults; do not
+aggregate medians across instances as though they were repeated samples
+of the same problem. Small independent exhaustive tests validate Tseitin
+parity, planted SAT and parser behavior. No production solver changes.

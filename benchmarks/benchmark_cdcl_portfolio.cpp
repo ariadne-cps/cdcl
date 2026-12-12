@@ -28,9 +28,12 @@
 
 #include <array>
 #include <chrono>
+#include <fstream>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -40,35 +43,12 @@
 #include "threading/threading_command_line_interface.hpp"
 
 #include "ariadne-benchmarking.hpp"
+#include "cdcl_benchmark_instances.hpp"
 
 using namespace Ariadne;
 namespace Bench = Ariadne::Benchmarking;
 
 namespace {
-
-std::vector<BooleanClause> make_pigeonhole(SizeType pigeons, SizeType holes) {
-    std::vector<BooleanClause> clauses;
-    for (SizeType p = 0u; p < pigeons; ++p) {
-        BooleanClause choice;
-        for (SizeType h = 0u; h < holes; ++h) {
-            choice.emplace_back(p * holes + h);
-            for (SizeType other = h + 1u; other < holes; ++other) {
-                clauses.push_back({BooleanLiteral(p * holes + h, false),
-                                   BooleanLiteral(p * holes + other, false)});
-            }
-        }
-        clauses.push_back(std::move(choice));
-    }
-    for (SizeType h = 0u; h < holes; ++h) {
-        for (SizeType p = 0u; p < pigeons; ++p) {
-            for (SizeType q = p + 1u; q < pigeons; ++q) {
-                clauses.push_back({BooleanLiteral(p * holes + h, false),
-                                   BooleanLiteral(q * holes + h, false)});
-            }
-        }
-    }
-    return clauses;
-}
 
 Bool satisfies(const std::vector<BooleanClause>& clauses, const CdclAssignment& model) {
     for (const auto& clause: clauses) {
@@ -87,8 +67,12 @@ Bool satisfies(const std::vector<BooleanClause>& clauses, const CdclAssignment& 
 
 int main(int argc, const char* argv[]) {
     try {
-        Bench::Parameter<unsigned> holes("holes", "Pigeonhole size", {3u, 4u, 5u});
-        Bench::Parameter<unsigned> excess("excess", "Extra pigeons (0=SAT, 1=UNSAT)", {0u, 1u});
+        Bench::Parameter<std::string> family("family", "pigeonhole, tseitin, planted, random or dimacs", {"pigeonhole"});
+        Bench::Parameter<unsigned> holes("holes", "Instance size (legacy axis name)", {3u, 4u, 5u});
+        Bench::Parameter<unsigned> excess("excess", "Variant: pigeonhole/Tseitin 0=SAT 1=UNSAT; random/planted 0=4.0 1=4.3 clauses per variable", {0u, 1u});
+        Bench::Parameter<unsigned> seed("seed", "Reproducible synthetic instance seed", {1u});
+        Bench::Parameter<std::string> cnf("cnf", "Plain DIMACS file for family=dimacs", {"-"});
+        Bench::Parameter<std::string> expected("expected", "DIMACS expected status: auto, sat or unsat", {"auto"});
         Bench::Parameter<unsigned> lanes("lanes", "Portfolio lanes including caller (0=baseline)", {0u, 1u, 2u, 4u, 8u, 16u});
         Bench::Parameter<unsigned> depth("depth", "0=portfolio, positive=decision-prefix partition depth", {0u});
         Bench::Parameter<unsigned> target("target", "Positive=adaptive target prefixes (requires depth=0)", {0u});
@@ -97,7 +81,7 @@ int main(int argc, const char* argv[]) {
         Bench::Parameter<unsigned> share("share", "Maximum shared clause width (0=disabled)", {0u});
         Bench::Parameter<unsigned> donate("donate", "Positive=dynamic maximum donations (depth=target=share=0)", {0u});
         Bench::Matrix matrix;
-        matrix.add(holes).add(excess).add(lanes).add(depth).add(target).add(samples).add(work).add(share).add(donate);
+        matrix.add(family).add(holes).add(excess).add(seed).add(cnf).add(expected).add(lanes).add(depth).add(target).add(samples).add(work).add(share).add(donate);
 
         Bench::CommandLine cli;
         ThreadManager::instance();
@@ -110,8 +94,8 @@ int main(int argc, const char* argv[]) {
         Bench::Runner runner(cli, matrix.combinations());
         Bench::Report report("CDCL parallel strategies (construction + solve, nanoseconds)", cli.summary_fields());
         report.set_parameter_header(matrix.header());
-        report.set_dimension_columns({{"Holes"}, {"Excess"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Samples"}, {"Work"}, {"Share"}, {"Donate"}});
-        Bench::Table work_table({{"Holes"}, {"Excess"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Samples"}, {"Share"}, {"Donate"},
+        report.set_dimension_columns({{"Family"}, {"Size"}, {"Variant"}, {"Seed"}, {"CNF"}, {"Expected"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Samples"}, {"Work"}, {"Share"}, {"Donate"}});
+        Bench::Table work_table({{"Family"}, {"Size"}, {"Variant"}, {"Seed"}, {"CNF"}, {"Expected"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Samples"}, {"Share"}, {"Donate"},
                                {"Searches"}, {"SAT"}, {"UNSAT"}, {"UNKNOWN"},
                                {"Decisions"}, {"Propagations"}, {"Conflicts"}, {"Learned"},
                                {"Published"}, {"Imported"}, {"Local rejected"}, {"Donations"}, {"Inherited"},
@@ -120,11 +104,18 @@ int main(int argc, const char* argv[]) {
         bool has_work = false;
         Bench::Report preparation("CDCL adaptive preparation (nanoseconds; counts from last sample)", cli.summary_fields());
         preparation.set_parameter_header(matrix.header());
-        preparation.set_dimension_columns({{"Holes"}, {"Excess"}, {"Lanes"}, {"Target"}, {"Work"}, {"Share"}, {"Retained"}, {"Pruned"}, {"Probes"}});
+        preparation.set_dimension_columns({{"Family"}, {"Size"}, {"Variant"}, {"Seed"}, {"CNF"}, {"Expected"}, {"Lanes"}, {"Target"}, {"Work"}, {"Share"}, {"Retained"}, {"Pruned"}, {"Probes"}});
         preparation.set_table_options(Bench::TableOptions::ruled());
         bool has_preparation = false;
         report.set_table_options(Bench::TableOptions::ruled());
+        // Cache untimed reference verdicts of unlabelled instances.
+        using ReferenceKey = std::tuple<std::string, SizeType, SizeType, unsigned, std::string>;
+        std::map<ReferenceKey, CdclSolveStatus> references;
         matrix.for_each([&](const Bench::Configuration& configuration) {
+            const auto& kind = configuration.value(family);
+            const auto& path = configuration.value(cnf);
+            const auto& label = configuration.value(expected);
+            const unsigned instance_seed = configuration.value(seed);
             const SizeType h = configuration.value(holes);
             const SizeType e = configuration.value(excess);
             const SizeType l = configuration.value(lanes);
@@ -136,12 +127,64 @@ int main(int argc, const char* argv[]) {
             const SizeType donation_limit = configuration.value(donate);
             if (donation_limit > 4096u ||
                 (donation_limit != 0u && (l == 0u || split != 0u || requested != 0u || width != 0u)) ||
-                width > 64u || (width != 0u && l == 0u) || diagnostics > 1u || h == 0u || h > 32u || e > 1u || l > 64u || n == 0u || split > 16u ||
+                width > 64u || (width != 0u && l == 0u) || diagnostics > 1u || e > 1u || l > 64u || n == 0u || split > 16u ||
                 requested > 4096u || (requested > 0u && (split != 0u || l == 0u))) {
                 throw std::invalid_argument("Invalid portfolio benchmark parameters");
             }
-            const auto clauses = make_pigeonhole(h + e, h);
-            const SizeType variables = (h + e) * h;
+            using namespace Ariadne::CdclBenchmark;
+            Instance instance;
+            if (kind == "pigeonhole") {
+                if (h == 0u || h > 32u) {
+                    throw std::invalid_argument("Pigeonhole size must be in [1,32]");
+                }
+                instance = {(h + e) * h, make_pigeonhole(h + e, h),
+                            e == 0u ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT};
+            } else if (kind == "tseitin") {
+                instance = make_tseitin(h, e != 0u, instance_seed);
+            } else if (kind == "planted" || kind == "random") {
+                instance = make_random_3sat(h, e != 0u, kind == "planted", instance_seed);
+            } else if (kind == "dimacs") {
+                if (path == "-") {
+                    throw std::invalid_argument("DIMACS family requires --cnf");
+                }
+                std::ifstream input(path);
+                if (not input) {
+                    throw std::runtime_error("Cannot open DIMACS input: " + path);
+                }
+                instance = read_dimacs(input);
+                if (label == "sat") {
+                    instance.expected = CdclSolveStatus::SAT;
+                } else if (label == "unsat") {
+                    instance.expected = CdclSolveStatus::UNSAT;
+                } else if (label != "auto") {
+                    throw std::invalid_argument("DIMACS expected status must be auto, sat or unsat");
+                }
+            } else {
+                throw std::invalid_argument("Unknown CNF benchmark family: " + kind);
+            }
+            if (kind != "dimacs" && (path != "-" || label != "auto")) {
+                throw std::invalid_argument("--cnf and --expected apply only to DIMACS");
+            }
+            const auto& clauses = instance.clauses;
+            const SizeType variables = instance.variables;
+            const bool reference_only = not instance.expected.has_value();
+            if (reference_only) {
+                const ReferenceKey key{kind, h, e, instance_seed, path};
+                auto found = references.find(key);
+                if (found == references.end()) {
+                    CdclSolver reference(variables, clauses);
+                    const auto reference_status = reference.solve();
+                    if (reference_status == CdclSolveStatus::UNKNOWN ||
+                        (reference_status == CdclSolveStatus::SAT && not satisfies(clauses, reference.assignment()))) {
+                        throw std::runtime_error("Invalid sequential reference result");
+                    }
+                    found = references.emplace(key, reference_status).first;
+                }
+                instance.expected = found->second;
+            }
+            const auto verdict = *instance.expected;
+            const std::string expected_text = std::string(verdict == CdclSolveStatus::SAT ? "SAT" : "UNSAT")
+                + (reference_only ? " (ref)" : "");
             if (split > variables) {
                 throw std::invalid_argument("Partition depth exceeds variable count");
             }
@@ -225,17 +268,16 @@ int main(int argc, const char* argv[]) {
                         }
                     }
                     ++round;
-                    const auto expected = e == 0u ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT;
-                    if (status != expected ||
+                    if (status != verdict ||
                         (status == CdclSolveStatus::SAT && (model.size() != variables || not satisfies(clauses, model)))) {
                         throw std::runtime_error("Invalid CDCL portfolio result");
                     }
                 });
-            report.add_row({std::to_string(h), std::to_string(e), std::to_string(l), std::to_string(split), std::to_string(requested), std::to_string(n), std::to_string(diagnostics), std::to_string(width), std::to_string(donation_limit)},
+            report.add_row({kind, std::to_string(h), std::to_string(e), std::to_string(instance_seed), path, expected_text, std::to_string(l), std::to_string(split), std::to_string(requested), std::to_string(n), std::to_string(diagnostics), std::to_string(width), std::to_string(donation_limit)},
                            Bench::summarize(durations));
             if (work_output) {
                 has_work = true;
-                std::vector<std::string> row{std::to_string(h), std::to_string(e), std::to_string(l),
+                std::vector<std::string> row{kind, std::to_string(h), std::to_string(e), std::to_string(instance_seed), path, expected_text, std::to_string(l),
                     std::to_string(split), std::to_string(requested), std::to_string(n), std::to_string(width), std::to_string(donation_limit)};
                 for (const auto& metric: work_samples) {
                     row.push_back(Bench::Table::number(Bench::summarize(metric).median));
@@ -244,7 +286,7 @@ int main(int argc, const char* argv[]) {
             }
             if (requested > 0u) {
                 has_preparation = true;
-                preparation.add_row({std::to_string(h), std::to_string(e), std::to_string(l),
+                preparation.add_row({kind, std::to_string(h), std::to_string(e), std::to_string(instance_seed), path, expected_text, std::to_string(l),
                                      std::to_string(requested), std::to_string(diagnostics), std::to_string(width), std::to_string(adaptive.partition_count),
                                      std::to_string(adaptive.pruned_partitions), std::to_string(adaptive.propagation_probes)},
                                     Bench::summarize(preparation_samples));
