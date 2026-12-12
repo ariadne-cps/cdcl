@@ -9,3 +9,7 @@ add_executable(benchmark_cdcl_portfolio benchmark_cdcl_portfolio.cpp)
 target_link_libraries(benchmark_cdcl_portfolio PRIVATE
     ariadne-cdcl cdcl ariadne-benchmarking)
 add_dependencies(benchmarks benchmark_cdcl_portfolio)
+
+add_executable(benchmark_cdcl_theory benchmark_cdcl_theory.cpp)
+target_link_libraries(benchmark_cdcl_theory PRIVATE ariadne-cdcl cdcl ariadne-benchmarking)
+add_dependencies(benchmarks benchmark_cdcl_theory)

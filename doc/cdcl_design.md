@@ -647,3 +647,35 @@ branching and restart experiments before drawing industrial conclusions.
 The two unresolved industrial instances remain in future completion-rate
 comparisons; a larger budget may be useful for calibration, but does not
 replace algorithmic improvement. No solver changes in this entry.
+
+### 2026-12-12 - Controlled CDCL(T) benchmark before neural integration
+
+The intended SMT application is bounded smooth neural certificates (FOSSIL
+barriers and CARe residuals), not merely CNF search. Existing pure-CNF
+parallel entry points cannot take a theory oracle. Introduce a separate
+sequential benchmark_cdcl_theory before extending those APIs. The finite
+theory is a two-dimensional integer grid and seeded exact quadratic atoms
+over shared coordinates, with a 3-CNF over their truth values. A planted
+variant repairs clauses at a known point; the random variant has no
+predetermined verdict. Direct enumeration of the formula at grid points
+outside timing establishes an independent reference. The grid is a
+finite abstraction workload, not an approximation or certification of
+continuous-real neural expressions. Vary grid side and atom count; actual
+predicate evaluations, not sleeps, determine oracle cost.
+
+Eager checking scans for a point matching each partial assignment; lazy
+checking scans only at complete assignments. Failure yields the negation
+of all assigned literals, a sound but not necessarily minimal theory
+clause. Consistency alone does not certify completion: the complete
+callback requires the point found by the exact oracle. SAT is rechecked
+against the original formula and assignment; tests compare the oracle
+path to direct enumeration and check contradictory identical atoms.
+A benchmark-local watchdog interrupts by throwing a private non-conflict
+signal at theory callback/row boundaries, never reporting UNSAT on
+timeout. Reference enumeration is finite and outside the watchdog.
+Report medians of theory calls, scans, points, evaluations, conflicts,
+Boolean decisions/conflicts, theory clauses, and scan time. No production
+CDCL changes, no parallel theory solver yet; this is a baseline to guide
+the design of independent per-lane theory ownership, cancellation and
+sound theory-clause exchange. Use real SMT Barr3 Boolean queries to
+validate external relevance before selecting a parallel strategy.

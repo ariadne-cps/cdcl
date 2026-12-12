@@ -29,6 +29,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <sstream>
+#include "../benchmarks/cdcl_benchmark_theory.hpp"
 #include "../benchmarks/cdcl_benchmark_deadline.hpp"
 #include "../benchmarks/cdcl_benchmark_instances.hpp"
 #include "logging/test_runner.hpp"
@@ -115,6 +116,46 @@ class TestCdclBenchmarkInstances : public Ariadne::Testing::ContextFixture {
         ARIADNE_TESTING_PROVE(solver.solve_boolean(limited.token()) == CdclSolveStatus::UNKNOWN);
     }
 
+    Void test_grid_theory() {
+        for (unsigned seed: {1u, 2u, 3u}) {
+            for (bool planted: {false, true}) {
+                const auto instance = make_grid_instance(5u, 6u, seed, planted);
+                const auto reference = instance.reference();
+                ARIADNE_TESTING_PROVE(not planted || reference.has_value());
+                for (bool eager: {false, true}) {
+                    GridTheory theory(instance, eager);
+                    CdclSolver solver(instance.atoms.size(), instance.clauses);
+                    const auto status = solver.solve(&theory, [&](const CdclAssignment&) {
+                        return theory.witness ? CdclCompletionStatus::CERTIFIED : CdclCompletionStatus::UNKNOWN;
+                    });
+                    ARIADNE_TESTING_PROVE(status == (reference ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT));
+                    if (status == CdclSolveStatus::SAT) {
+                        ARIADNE_TESTING_PROVE(theory.witness.has_value());
+                        ARIADNE_TESTING_PROVE(instance.formula_at(*theory.witness));
+                        ARIADNE_TESTING_PROVE(instance.satisfies(solver.assignment(), *theory.witness));
+                    }
+                }
+            }
+        }
+        // Identical polynomial atoms cannot have opposite truth values.
+        const GridAtom atom{{0, 0, 0, 1, 0, -2}};
+        const GridInstance instance{5u, {atom, atom, atom}, {}};
+        GridTheory eager(instance, true);
+        GridTheory lazy(instance, false);
+        const CdclAssignment partial{true, false, std::nullopt};
+        const auto feedback = eager.check_partial(partial);
+        ARIADNE_TESTING_PROVE(feedback.status() == CdclTheoryStatus::CONFLICT);
+        ARIADNE_TESTING_EXPECT_NO_THROW(validate_cdcl_theory_feedback(feedback, partial));
+        ARIADNE_TESTING_PROVE(feedback.explanation().size() == 2u);
+        ARIADNE_TESTING_PROVE(lazy.check_partial(partial).status() == CdclTheoryStatus::CONSISTENT);
+        const CdclAssignment full{true, false, true};
+        ARIADNE_TESTING_PROVE(lazy.check_partial(full).status() == CdclTheoryStatus::CONFLICT);
+        std::stop_source stop;
+        stop.request_stop();
+        GridTheory cancelled(instance, true, stop.get_token());
+        ARIADNE_TESTING_EXPECT_THROWS(GridTimeout, cancelled.check_partial(full));
+    }
+
     Void test_dimacs() {
         std::istringstream input("c comment\np cnf 3 3\n1 -2\n3 0 -1 0\n0\n");
         const auto instance = read_dimacs(input);
@@ -137,6 +178,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_SUITE("test_cdcl_benchmark_instances");
     ARIADNE_TESTING_ADD_TEST(TestCdclBenchmarkInstances, test_generators);
     ARIADNE_TESTING_ADD_TEST(TestCdclBenchmarkInstances, test_dimacs);
+    ARIADNE_TESTING_ADD_TEST(TestCdclBenchmarkInstances, test_grid_theory);
     ARIADNE_TESTING_ADD_TEST(TestCdclBenchmarkInstances, test_deadline);
     return Ariadne::Testing::run_logging_suite(ariadne_test_suite, argc, argv);
 }
