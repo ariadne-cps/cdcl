@@ -465,3 +465,74 @@ seeds, multiple sizes and families before selecting defaults; do not
 aggregate medians across instances as though they were repeated samples
 of the same problem. Small independent exhaustive tests validate Tseitin
 parity, planted SAT and parser behavior. No production solver changes.
+
+### 2026-12-12 - Calibration beyond pigeonhole and cooperative deadlines
+
+The broader benchmark commit passed all functional CI jobs, sanitizers and
+coverage (Format excluded). Sequential Tseitin UNSAT medians (ms) for seeds
+1,2,3 were 1.145/0.133/0.136 at size 8, 1.462/3.756/10.491 at 12, and
+45.127/79.674/254.033 at 16; SAT variants took under 25 us. Random 3-SAT at
+100 variables took 22.214/34.761/88.348 ms, at 125 took
+313.680/419.252/110.558 ms, and at 150 took 413.829/480.457/2075.186 ms.
+Only the last instance was SAT (validated witness); the other eight UNSAT
+labels were sequential references. At 150 seed 3 there were 54950 conflicts
+and 82280 decisions. Planted calibration at 100/150/200 was reported still
+running after several minutes; no completed timings were supplied. Large
+learned databases and increasing per-conflict cost are an additional
+possible sequential bottleneck, not proof of the cause of the long run.
+
+Add benchmark-only --timeout-ms (default 0, unlimited) to all strategies
+and the untimed reference search. The watchdog uses a standard thread and
+steady-clock deadline to request stop, not to interrupt or kill a solver.
+It is created outside the timed operation, disarmed and joined during
+verification; its scheduling and cooperative checks can affect timings.
+The deadline includes construction, and actual elapsed time can exceed it
+until the solver reaches a cancellation point and all workers join.
+If a run returns UNKNOWN with a requested stop, abort that configuration
+at its first timeout (including warmups); report it separately, with the
+number of completed measured samples, rather than calculating a biased
+median from successful samples or treating a timeout as UNSAT. Continue
+with the remaining matrix. Other UNKNOWN results remain errors. A
+conclusive result is accepted if it wins the race against cancellation.
+A reference timeout is cached per instance and timeout; still attempt the
+configured strategy and validate SAT witnesses. Without a reference verdict,
+subsequent conclusive results must agree with the first observed verdict;
+mark UNSAT as unverified, not independently established. The zero-timeout
+path creates no watchdog thread and preserves the existing solver calls.
+No production solver or Threading changes. Unit tests cover the watchdog,
+disarm, cancellation and unlimited operation.
+
+### 2026-12-12 - Parallel Tseitin comparison
+
+Three experiments (54 portfolio, 72 adaptive and 36 dynamic configurations;
+11 samples and 3 warm-ups each) cover sizes 12 and 16, seeds 1,2,3, all
+UNSAT. One-lane portfolio without exchange is the per-instance reference.
+Best observed medians in ms (baseline / portfolio / adaptive / dynamic):
+12/1: 1.491 / 0.496 / 0.341 / 0.564;
+12/2: 2.805 / 1.021 / 0.562 / 1.057;
+12/3: 10.233 / 3.223 / 1.296 / 2.591;
+16/1: 45.552 / 16.822 / 5.341 / 13.755;
+16/2: 80.152 / 28.242 / 4.650 / 11.900;
+16/3: 261.650 / 74.639 / 22.492 / 61.477.
+These are per-instance tuned configurations, not held-out predictions.
+The adaptive strategy without exchange had the best observed time for
+all six instances; fixed eight-lane target eight was also competitive
+across the whole set. Sharing width four improved all twelve paired
+parallel portfolio configurations, whereas adaptive sharing generally
+increased wall time. This is an important counterexample to the
+pigeonhole-only observations. At size 16 seed 2, the best adaptive
+configuration achieved an overall 17.24x speedup on eight lanes;
+this is not pure parallel efficiency, since partitioning changes
+the search and its per-conflict cost. Do not select a global default
+until SAT and additional families have been compared.
+
+### 2026-12-12 - Initial industrial DIMACS calibration
+
+SATLIB circuit fault analysis instance ssa0432-003.cnf (expected UNSAT)
+completed with a one-lane median of 4.983 ms and MAD 0.218 ms, five
+samples and two warm-ups. It required 876 decisions, 19397 propagations,
+385 conflicts and 384 learned clauses. The supplied expected verdict
+matched. This validates the initial real-input benchmark path on this
+instance, not general industrial performance. Compare further SAT and
+UNSAT circuit instances using the deadline; keep per-instance results
+and report completion rates separately from speedups.

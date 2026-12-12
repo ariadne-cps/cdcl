@@ -25,7 +25,11 @@
 /** @file test_cdcl_benchmark_instances.cpp
  *  @brief Independent small-instance checks of benchmark CNF generation.
  */
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <sstream>
+#include "../benchmarks/cdcl_benchmark_deadline.hpp"
 #include "../benchmarks/cdcl_benchmark_instances.hpp"
 #include "logging/test_runner.hpp"
 #include "ariadne-testing.hpp"
@@ -85,6 +89,32 @@ class TestCdclBenchmarkInstances : public Ariadne::Testing::ContextFixture {
         }
     }
 
+    Void test_deadline() {
+        const Deadline unlimited(0u);
+        ARIADNE_TESTING_PROVE(not unlimited.token().stop_possible());
+        {
+            const Deadline disarmed(60000u);
+            ARIADNE_TESTING_PROVE(disarmed.token().stop_possible());
+        }
+        Deadline limited(1u);
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool cancelled = false;
+        std::stop_callback notify(limited.token(), [&] {
+            std::lock_guard callback_lock(mutex);
+            cancelled = true;
+            changed.notify_all();
+        });
+        {
+            std::unique_lock lock(mutex);
+            ARIADNE_TESTING_PROVE(changed.wait_for(lock, std::chrono::seconds(5), [&] { return cancelled; }));
+        }
+        ARIADNE_TESTING_PROVE(limited.token().stop_requested());
+        const std::vector<BooleanClause> empty;
+        CdclSolver solver(1u, empty);
+        ARIADNE_TESTING_PROVE(solver.solve_boolean(limited.token()) == CdclSolveStatus::UNKNOWN);
+    }
+
     Void test_dimacs() {
         std::istringstream input("c comment\np cnf 3 3\n1 -2\n3 0 -1 0\n0\n");
         const auto instance = read_dimacs(input);
@@ -107,5 +137,6 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_SUITE("test_cdcl_benchmark_instances");
     ARIADNE_TESTING_ADD_TEST(TestCdclBenchmarkInstances, test_generators);
     ARIADNE_TESTING_ADD_TEST(TestCdclBenchmarkInstances, test_dimacs);
+    ARIADNE_TESTING_ADD_TEST(TestCdclBenchmarkInstances, test_deadline);
     return Ariadne::Testing::run_logging_suite(ariadne_test_suite, argc, argv);
 }
