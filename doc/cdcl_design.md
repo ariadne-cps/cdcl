@@ -242,3 +242,43 @@ Compare multiple depths and lane counts, including one-lane partitioning
 to distinguish changed search work from parallel speedup. Differential
 and targeted tests check SAT witnesses, exhaustive UNSAT, empty formulas,
 invalid depths and pre-cancellation. Existing portfolio tests are preserved.
+
+### 2026-12-12 - Propagation-guided partition frontier
+
+The second static-prefix experiment (21 samples) yielded median times of
+5.330 ms at 8 lanes/depth 6 for 8 holes, versus 10.200 ms for the one-lane
+portfolio, and 30.032 ms at 8 lanes/depth 7 for 9 holes, versus 48.904 ms.
+The respective same-depth one-lane partition times were 22.905 and 129.505 ms.
+Thus parallel speedups within the partitioned strategy were about 4.30x
+and 4.31x, but overall speedups were 1.91x and 1.63x. At depth 8, times
+increased again. These measurements do not separate scheduling, redundant
+search, learning loss and processor effects. In this encoding the first
+variables represent alternative holes for the same pigeon; most fixed
+prefixes are immediately contradictory and the surviving prefixes have
+unequal residual search spaces.
+
+Add a third opt-in strategy: sequential construction of a disjoint frontier
+with a user-specified target number of viable prefixes. Start with root unit
+propagation; select the viable node with the most unassigned variables
+(ties resolved by frontier order), split on its first unassigned variable,
+copy its mutable propagation state for the second child, and propagate each
+child. Discard refuted children, return a complete satisfying assignment
+immediately, or continue until the target is reached. All children cover
+exactly the parent's feasible assignments. The frontier contains no learned
+clauses; it is not an adaptive work-stealing search tree. Release preparation
+states before scheduling. Each scheduled CDCL solver reconstructs its prefix
+as root units, with private learning. A SAT winner stops other jobs; UNSAT
+requires all surviving prefixes to be proved UNSAT, or exhaustion during
+preparation. Cancellation does not establish UNSAT by itself.
+
+The benchmark retains --depth for fixed prefixes and adds --target for
+propagation-guided prefixes (positive target requires depth=0 and lanes>0).
+Preparation is included in total elapsed time and reported separately with
+retained/pruned prefix and probe counts. Warm-ups are excluded from both
+sets of statistics. The target is a maximum frontier size, not a guarantee
+of equally costly partitions. The heuristic is not a measured cost model.
+Compare targets 1, 4, 8, 16, 32, 64 with one and multiple lanes; compare
+against the previous fixed-prefix measurements, including a fresh baseline.
+No specific Pigeonhole symmetry rule is built into the algorithm. Tests retain
+all previous cases and add truth-table comparisons, preparation SAT/UNSAT,
+non-power-of-two target, exhaustive scheduled UNSAT and pre-cancellation.

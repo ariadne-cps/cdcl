@@ -29,6 +29,7 @@
 #ifndef ARIADNE_CDCL_SOLVER_HPP
 #define ARIADNE_CDCL_SOLVER_HPP
 
+#include <chrono>
 #include <functional>
 #include <optional>
 #include <stop_token>
@@ -165,6 +166,35 @@ struct CdclPartitionResult {
 CdclPartitionResult solve_cdcl_partitioned(
     ThreadPool& pool, SizeType variable_count,
     const std::vector<BooleanClause>& clauses, SizeType split_depth,
+    SizeType lanes = 0u,
+    SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
+    std::stop_token stop = {});
+
+/** @brief Result and preparation diagnostics for propagation-guided partitioning. */
+struct CdclAdaptivePartitionResult {
+    CdclSolveStatus status = CdclSolveStatus::UNKNOWN;
+    CdclAssignment assignment;
+    SizeType partition_count = 0u; //!< Viable prefixes submitted to search.
+    SizeType pruned_partitions = 0u; //!< Prefixes refuted during preparation.
+    SizeType unsatisfiable_partitions = 0u; //!< Scheduled prefixes proved UNSAT.
+    SizeType propagation_probes = 0u; //!< Number of preparation propagation calls.
+    std::chrono::nanoseconds preparation_time{};
+};
+
+/** @brief Generate and solve disjoint, propagation-guided decision prefixes.
+ *  @details Split the viable prefix with most unassigned variables until
+ *  target_partitions is reached, a model is found, or all prefixes are refuted.
+ *  Each child is checked by unit propagation before being retained. The target
+ *  must be positive. The sequential preparation phase is included in total
+ *  search time; its duration is also reported separately. A SAT model can be
+ *  found during preparation, before any partitions are scheduled. Workers
+ *  dynamically acquire retained prefixes. Cancellation returns UNKNOWN unless
+ *  a conclusive result has already been established. No theory callbacks or
+ *  clause sharing are used; input CNF must remain immutable until return.
+ */
+CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
+    ThreadPool& pool, SizeType variable_count,
+    const std::vector<BooleanClause>& clauses, SizeType target_partitions,
     SizeType lanes = 0u,
     SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
     std::stop_token stop = {});

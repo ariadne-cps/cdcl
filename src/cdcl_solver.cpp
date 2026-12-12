@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -281,6 +282,162 @@ CdclPartitionResult solve_cdcl_partitioned(
         result.assignment = std::move(winner->assignment);
         result.winning_partition = winner->partition;
     } else if (result.unsatisfiable_partitions == count) {
+        result.status = CdclSolveStatus::UNSAT;
+    }
+    return result;
+}
+
+namespace {
+
+// Copy the mutable propagation state while retaining the immutable CNF.
+// Probes never learn clauses; their decisions form disjoint search prefixes.
+class PartitionProbe : private CdclState {
+  public:
+    PartitionProbe(SizeType variables, const std::vector<BooleanClause>& clauses)
+        : CdclState(variables, clauses, 0u) {}
+
+    bool propagate() { return this->_unit_propagate(); }
+
+    bool branch(BooleanLiteral literal) {
+        this->_push_decision_level();
+        this->_assign_literal(literal);
+        return this->_unit_propagate();
+    }
+
+    SizeType next_variable() const { return this->_next_unassigned_variable(); }
+    SizeType remaining() const { return _variable_count - _trail.size(); }
+
+    CdclAssignment model() const {
+        CdclAssignment result(_variable_count);
+        for (SizeType i = 0u; i < _variable_count; ++i) {
+            if (_assignment[i].value >= 0) {
+                result[i] = (_assignment[i].value == 1);
+            }
+        }
+        return result;
+    }
+};
+
+struct PartitionPrefix {
+    std::vector<BooleanLiteral> decisions;
+    std::unique_ptr<PartitionProbe> probe;
+};
+
+} // namespace
+
+CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
+    ThreadPool& pool, SizeType variable_count,
+    const std::vector<BooleanClause>& clauses, SizeType target_partitions,
+    SizeType lanes, SizeType learned_clause_limit, std::stop_token stop) {
+    if (target_partitions == 0u) {
+        throw std::invalid_argument("CDCL target partition count must be positive");
+    }
+    CdclAdaptivePartitionResult result;
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<PartitionPrefix> frontier;
+    const auto finish_preparation = [&] {
+        // Release all preparation states, also on early termination.
+        for (auto& prefix: frontier) {
+            prefix.probe.reset();
+        }
+        result.preparation_time = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start);
+    };
+    if (stop.stop_requested()) {
+        finish_preparation();
+        return result;
+    }
+
+    auto root = std::make_unique<PartitionProbe>(variable_count, clauses);
+    ++result.propagation_probes;
+    const bool root_consistent = root->propagate();
+    if (stop.stop_requested()) {
+        root.reset();
+        finish_preparation();
+        return result;
+    }
+    if (not root_consistent) {
+        ++result.pruned_partitions;
+        result.status = CdclSolveStatus::UNSAT;
+    } else if (root->remaining() == 0u) {
+        result.status = CdclSolveStatus::SAT;
+        result.assignment = root->model();
+    } else {
+        frontier.push_back({{}, std::move(root)});
+    }
+    root.reset();
+
+    while (result.status == CdclSolveStatus::UNKNOWN && not frontier.empty() &&
+           frontier.size() < target_partitions && not stop.stop_requested()) {
+        const auto best = std::max_element(
+            frontier.begin(), frontier.end(),
+            [](const PartitionPrefix& lhs, const PartitionPrefix& rhs) {
+                return lhs.probe->remaining() < rhs.probe->remaining();
+            });
+        auto parent = std::move(*best);
+        frontier.erase(best);
+        const SizeType variable = parent.probe->next_variable();
+        auto positive = std::make_unique<PartitionProbe>(*parent.probe);
+
+        for (bool polarity: {false, true}) {
+            if (stop.stop_requested()) {
+                break;
+            }
+            auto child = polarity ? std::move(positive) : std::move(parent.probe);
+            const BooleanLiteral decision(variable, polarity);
+            ++result.propagation_probes;
+            const bool consistent = child->branch(decision);
+            if (stop.stop_requested()) {
+                break;
+            }
+            if (not consistent) {
+                ++result.pruned_partitions;
+            } else if (child->remaining() == 0u) {
+                result.status = CdclSolveStatus::SAT;
+                result.assignment = child->model();
+                break;
+            } else {
+                auto decisions = parent.decisions;
+                decisions.push_back(decision);
+                frontier.push_back({std::move(decisions), std::move(child)});
+            }
+        }
+    }
+
+    if (result.status == CdclSolveStatus::UNKNOWN && not stop.stop_requested() &&
+        frontier.empty()) {
+        result.status = CdclSolveStatus::UNSAT;
+    }
+    finish_preparation();
+    if (result.status != CdclSolveStatus::UNKNOWN || stop.stop_requested()) {
+        return result;
+    }
+
+    result.partition_count = frontier.size();
+    std::atomic<SizeType> unsatisfiable{0u};
+    auto winner = parallel_first_result(
+        pool, frontier.size(),
+        [&](SizeType index, std::stop_token token) -> std::optional<CdclAssignment> {
+            auto restricted = clauses;
+            for (auto literal: frontier[index].decisions) {
+                restricted.push_back({literal});
+            }
+            CdclSolver solver(variable_count, restricted, learned_clause_limit);
+            const auto status = solver.solve_boolean(token);
+            if (status == CdclSolveStatus::SAT) {
+                return solver.assignment();
+            }
+            if (status == CdclSolveStatus::UNSAT) {
+                unsatisfiable.fetch_add(1u, std::memory_order_relaxed);
+            }
+            return std::nullopt;
+        },
+        lanes, stop);
+    result.unsatisfiable_partitions = unsatisfiable.load(std::memory_order_relaxed);
+    if (winner) {
+        result.status = CdclSolveStatus::SAT;
+        result.assignment = std::move(*winner);
+    } else if (result.unsatisfiable_partitions == result.partition_count) {
         result.status = CdclSolveStatus::UNSAT;
     }
     return result;

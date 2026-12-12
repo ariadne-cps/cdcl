@@ -139,6 +139,23 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                         ARIADNE_TESTING_PROVE(partitioned.assignment.empty());
                     }
                 }
+                for (SizeType target: {1u, 3u, 8u}) {
+                    const auto adaptive = solve_cdcl_adaptive_partitioned(pool, 4u, clauses, target);
+                    ARIADNE_TESTING_PROVE(adaptive.status == (expected_sat ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT));
+                    if (expected_sat) {
+                        ARIADNE_TESTING_PROVE(adaptive.assignment.size() == 4u);
+                        for (const auto& clause: clauses) {
+                            Bool any = false;
+                            for (auto literal: clause) {
+                                any = any or (adaptive.assignment[literal.variable()] == std::optional<Bool>(literal.positive()));
+                            }
+                            ARIADNE_TESTING_PROVE(any);
+                        }
+                    } else {
+                        ARIADNE_TESTING_PROVE(adaptive.unsatisfiable_partitions == adaptive.partition_count);
+                        ARIADNE_TESTING_PROVE(adaptive.assignment.empty());
+                    }
+                }
             }
             const std::vector<Clause> empty;
             const std::vector<Clause> contradiction{{}};
@@ -205,6 +222,71 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
             ARIADNE_TESTING_PROVE(cancelled.status == CdclSolveStatus::UNKNOWN);
             ARIADNE_TESTING_PROVE(cancelled.unsatisfiable_partitions == 0u);
             ARIADNE_TESTING_PROVE(not cancelled.winning_partition.has_value());
+        }
+    }
+
+    Void test_cdcl_adaptive_partitioned() {
+        for (SizeType workers: {0u, 3u}) {
+            ThreadPool pool(workers);
+            const std::vector<Clause> empty;
+            const auto zero = solve_cdcl_adaptive_partitioned(pool, 0u, empty, 8u);
+            ARIADNE_TESTING_PROVE(zero.status == CdclSolveStatus::SAT);
+            ARIADNE_TESTING_PROVE(zero.assignment.empty());
+            ARIADNE_TESTING_PROVE(zero.partition_count == 0u);
+            ARIADNE_TESTING_PROVE(zero.propagation_probes == 1u);
+            const std::vector<Clause> contradiction{{}};
+            const auto root_unsat = solve_cdcl_adaptive_partitioned(pool, 0u, contradiction, 8u);
+            ARIADNE_TESTING_PROVE(root_unsat.status == CdclSolveStatus::UNSAT);
+            ARIADNE_TESTING_PROVE(root_unsat.pruned_partitions == 1u);
+            ARIADNE_TESTING_PROVE(root_unsat.partition_count == 0u);
+
+            // x0=false is refuted by propagation, x0=true leaves x1 free.
+            // A second split produces a complete satisfying assignment.
+            const std::vector<Clause> forced{
+                {BooleanLiteral(0u), BooleanLiteral(1u)},
+                {BooleanLiteral(0u), BooleanLiteral(1u, false)}
+            };
+            const auto early = solve_cdcl_adaptive_partitioned(pool, 2u, forced, 4u);
+            ARIADNE_TESTING_PROVE(early.status == CdclSolveStatus::SAT);
+            ARIADNE_TESTING_PROVE(early.assignment == CdclAssignment({true, false}));
+            ARIADNE_TESTING_PROVE(early.pruned_partitions == 1u);
+            ARIADNE_TESTING_PROVE(early.partition_count == 0u);
+
+            const std::vector<Clause> unsat_formula{
+                {BooleanLiteral(0u), BooleanLiteral(1u)},
+                {BooleanLiteral(0u, false), BooleanLiteral(1u)},
+                {BooleanLiteral(0u), BooleanLiteral(1u, false)},
+                {BooleanLiteral(0u, false), BooleanLiteral(1u, false)}
+            };
+            const auto exhausted = solve_cdcl_adaptive_partitioned(pool, 2u, unsat_formula, 8u);
+            ARIADNE_TESTING_PROVE(exhausted.status == CdclSolveStatus::UNSAT);
+            ARIADNE_TESTING_PROVE(exhausted.pruned_partitions == 2u);
+            ARIADNE_TESTING_PROVE(exhausted.partition_count == 0u);
+            ARIADNE_TESTING_PROVE(exhausted.propagation_probes == 3u);
+
+            // Free leading variables create three disjoint viable prefixes.
+            // The contradiction on the last two variables is not a root unit.
+            const std::vector<Clause> late_unsat{
+                {BooleanLiteral(2u), BooleanLiteral(3u)},
+                {BooleanLiteral(2u, false), BooleanLiteral(3u)},
+                {BooleanLiteral(2u), BooleanLiteral(3u, false)},
+                {BooleanLiteral(2u, false), BooleanLiteral(3u, false)}
+            };
+            const auto scheduled = solve_cdcl_adaptive_partitioned(pool, 4u, late_unsat, 3u);
+            ARIADNE_TESTING_PROVE(scheduled.status == CdclSolveStatus::UNSAT);
+            ARIADNE_TESTING_PROVE(scheduled.partition_count == 3u);
+            ARIADNE_TESTING_PROVE(scheduled.unsatisfiable_partitions == 3u);
+            ARIADNE_TESTING_PROVE(scheduled.pruned_partitions == 0u);
+
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                solve_cdcl_adaptive_partitioned(pool, 4u, empty, 0u));
+            std::stop_source stop;
+            stop.request_stop();
+            const auto cancelled = solve_cdcl_adaptive_partitioned(pool, 4u, empty, 8u, 0u,
+                std::numeric_limits<SizeType>::max(), stop.get_token());
+            ARIADNE_TESTING_PROVE(cancelled.status == CdclSolveStatus::UNKNOWN);
+            ARIADNE_TESTING_PROVE(cancelled.propagation_probes == 0u);
+            ARIADNE_TESTING_PROVE(cancelled.unsatisfiable_partitions == 0u);
         }
     }
 
@@ -392,5 +474,6 @@ int main(int argc, char **argv) {
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_solver);
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_portfolio);
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_partitioned);
+    ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_adaptive_partitioned);
     return Ariadne::Testing::run_logging_suite(ariadne_test_suite, argc, argv);
 }

@@ -89,9 +89,10 @@ int main(int argc, const char* argv[]) {
         Bench::Parameter<unsigned> excess("excess", "Extra pigeons (0=SAT, 1=UNSAT)", {0u, 1u});
         Bench::Parameter<unsigned> lanes("lanes", "Portfolio lanes including caller (0=baseline)", {0u, 1u, 2u, 4u, 8u, 16u});
         Bench::Parameter<unsigned> depth("depth", "0=portfolio, positive=decision-prefix partition depth", {0u});
+        Bench::Parameter<unsigned> target("target", "Positive=adaptive target prefixes (requires depth=0)", {0u});
         Bench::Parameter<unsigned> samples("samples", "Measured runs", {5u});
         Bench::Matrix matrix;
-        matrix.add(holes).add(excess).add(lanes).add(depth).add(samples);
+        matrix.add(holes).add(excess).add(lanes).add(depth).add(target).add(samples);
 
         Bench::CommandLine cli;
         ThreadManager::instance();
@@ -104,15 +105,22 @@ int main(int argc, const char* argv[]) {
         Bench::Runner runner(cli, matrix.combinations());
         Bench::Report report("CDCL parallel strategies (construction + solve, nanoseconds)", cli.summary_fields());
         report.set_parameter_header(matrix.header());
-        report.set_dimension_columns({{"Holes"}, {"Excess"}, {"Lanes"}, {"Depth"}, {"Samples"}});
+        report.set_dimension_columns({{"Holes"}, {"Excess"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Samples"}});
+        Bench::Report preparation("CDCL adaptive preparation (nanoseconds; counts from last sample)", cli.summary_fields());
+        preparation.set_parameter_header(matrix.header());
+        preparation.set_dimension_columns({{"Holes"}, {"Excess"}, {"Lanes"}, {"Target"}, {"Retained"}, {"Pruned"}, {"Probes"}});
+        preparation.set_table_options(Bench::TableOptions::ruled());
+        bool has_preparation = false;
         report.set_table_options(Bench::TableOptions::ruled());
         matrix.for_each([&](const Bench::Configuration& configuration) {
             const SizeType h = configuration.value(holes);
             const SizeType e = configuration.value(excess);
             const SizeType l = configuration.value(lanes);
             const SizeType split = configuration.value(depth);
+            const SizeType requested = configuration.value(target);
             const unsigned n = configuration.value(samples);
-            if (h == 0u || h > 32u || e > 1u || l > 64u || n == 0u || split > 16u) {
+            if (h == 0u || h > 32u || e > 1u || l > 64u || n == 0u || split > 16u ||
+                requested > 4096u || (requested > 0u && (split != 0u || l == 0u))) {
                 throw std::invalid_argument("Invalid portfolio benchmark parameters");
             }
             const auto clauses = make_pigeonhole(h + e, h);
@@ -123,6 +131,9 @@ int main(int argc, const char* argv[]) {
             ThreadPool pool(l == 0u ? 0u : l - 1u);
             CdclSolveStatus status = CdclSolveStatus::UNKNOWN;
             CdclAssignment model;
+            CdclAdaptivePartitionResult adaptive;
+            Bench::Samples preparation_samples;
+            unsigned round = 0u;
             runner.configuration_started(configuration);
             const Bench::Samples durations = runner.run(
                 "construct-and-solve", n,
@@ -137,6 +148,10 @@ int main(int argc, const char* argv[]) {
                         if (status == CdclSolveStatus::SAT) {
                             model = solver.assignment();
                         }
+                    } else if (requested > 0u) {
+                        adaptive = solve_cdcl_adaptive_partitioned(pool, variables, clauses, requested, l);
+                        status = adaptive.status;
+                        model = std::move(adaptive.assignment);
                     } else if (split == 0u) {
                         auto result = solve_cdcl_portfolio(pool, variables, clauses, l);
                         status = result.status;
@@ -148,17 +163,31 @@ int main(int argc, const char* argv[]) {
                     }
                 },
                 [&] {
+                    if (requested > 0u && round >= runner.warmups()) {
+                        preparation_samples.add(static_cast<double>(adaptive.preparation_time.count()));
+                    }
+                    ++round;
                     const auto expected = e == 0u ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT;
                     if (status != expected ||
                         (status == CdclSolveStatus::SAT && (model.size() != variables || not satisfies(clauses, model)))) {
                         throw std::runtime_error("Invalid CDCL portfolio result");
                     }
                 });
-            report.add_row({std::to_string(h), std::to_string(e), std::to_string(l), std::to_string(split), std::to_string(n)},
+            report.add_row({std::to_string(h), std::to_string(e), std::to_string(l), std::to_string(split), std::to_string(requested), std::to_string(n)},
                            Bench::summarize(durations));
+            if (requested > 0u) {
+                has_preparation = true;
+                preparation.add_row({std::to_string(h), std::to_string(e), std::to_string(l),
+                                     std::to_string(requested), std::to_string(adaptive.partition_count),
+                                     std::to_string(adaptive.pruned_partitions), std::to_string(adaptive.propagation_probes)},
+                                    Bench::summarize(preparation_samples));
+            }
             runner.configuration_completed(configuration);
         });
         report.print();
+        if (has_preparation) {
+            preparation.print();
+        }
         return 0;
     } catch (const std::exception& error) {
         LOGGING_PRINTLN("benchmark_cdcl_portfolio: " << error.what())
