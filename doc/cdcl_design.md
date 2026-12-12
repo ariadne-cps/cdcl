@@ -205,3 +205,13 @@ unchanged. Targeted regressions cover duplicate initial watches, duplicate
 relocation candidates, and a repeated-literal theory conflict with a single
 current-level decision. This is a shared sequential CDCL correctness fix,
 not a change to Threading or a relaxation of the differential oracle.
+
+### 2026-12-12 - Initialize logging registry in the portfolio test
+
+The zero-worker portfolio path completed, but the next pool construction
+could throw LoggerNoThreadRegistryException: the solver test had not
+initialized ThreadManager, unlike existing Threading tests and the CDCL
+benchmark. Initialize it before the test runner and report the worker count
+before each pool construction. Check actual pool size; retain both worker
+configurations, the exact model assertion and the full differential oracle.
+No solver or scheduler semantics are changed by this test harness fix.

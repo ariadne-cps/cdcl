@@ -32,6 +32,7 @@
 
 #include "cdcl/cdcl_solver.hpp"
 #include "logging/test_runner.hpp"
+#include "threading/thread_manager.hpp"
 #include "threading/thread_pool.hpp"
 
 #include "ariadne-testing.hpp"
@@ -80,7 +81,9 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
         const auto repeated_model = sequential.assignment();
         ARIADNE_TESTING_PROVE(repeated_model == CdclAssignment({false, true}));
         for (SizeType workers: {0u, 3u}) {
+            ARIADNE_TESTING_NOTE("Portfolio pool workers: " << workers);
             ThreadPool pool(workers);
+            ARIADNE_TESTING_PROVE(pool.num_threads() == workers);
             for (SizeType seed = 0u; seed < 128u; ++seed) {
                 std::vector<Clause> clauses;
                 for (SizeType j = 0u; j < 9u; ++j) {
@@ -318,6 +321,7 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
 };
 
 int main(int argc, char **argv) {
+    (void)ThreadManager::instance();
     ARIADNE_TESTING_SUITE("test_cdcl_solver");
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_solver);
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_portfolio);
