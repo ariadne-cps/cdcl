@@ -61,6 +61,7 @@ struct CdclStatistics {
     SizeType nonchronological_backjumps = 0u;
     SizeType boolean_backtracks = 0u;
     SizeType boolean_decisions = 0u;
+    SizeType donated_exclusions = 0u; //!< Local search-space exclusions, not logical consequences.
     SizeType shared_clauses_published = 0u;
     SizeType shared_clauses_imported = 0u;
     SizeType shared_clauses_local = 0u; //!< Short learned clauses rejected for local provenance.

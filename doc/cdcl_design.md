@@ -382,3 +382,53 @@ because the enclosing adaptive preparation timer has the same name.
 Rename the outer timer to preparation_start and update its elapsed-time
 expression. No timing boundaries, solver semantics, compiler flags or
 test expectations change.
+
+### 2026-12-12 - Demand-driven donation with local exclusions
+
+The corrected clause-exchange commit passed Ubuntu (including GCC 13),
+macOS, Windows, Sanitizers and Coverage; Format is left to apply-format.
+The prior measurements identify a dominant job rather than setup costs as
+the wall-time limit. Introduce a separate opt-in dynamic strategy starting
+with one CNF job and a bounded number of long-lived Threading lanes.
+
+When running plus queued jobs are fewer than available lanes, a solver at
+a new decision point may donate the cube consisting of current non-root
+decision literals and the opposite polarity of the next variable. The
+recipient owns a copy of the donor's current original and learned clauses
+(including older exclusions), plus root units for this cube. The donor
+retains its learning, returns to root, adds the complement of the cube as
+a permanent local exclusion, and unwinds all recursion frames before
+resuming. A successful donation partitions the donor's remaining *model
+space* R into R intersect cube and R intersect not cube. Previous learning
+remains valid by strengthening; previously explored UNSAT regions can be
+revisited after restart. A recipient inherits useful learning without
+assuming that any local exclusion is globally entailed. Do not mix this
+strategy with the cross-partition clause exchange. Exclusions are stored
+through the ordinary watched-clause mechanism but are not counted as logical
+learning in aggregate work diagnostics. This implementation relies on the
+current retention of learned clauses; a future deletion policy must never
+delete local exclusions.
+
+The queue is invocation-local; only a solver's owning lane reads or changes
+its state. A mutex serializes claims, donations and completion accounting;
+a relaxed atomic demand hint avoids taking the mutex when no work is needed.
+Idle lanes wait on a condition variable and wake on donation, exhaustion or
+stop; cancellation callbacks acquire the queue mutex to avoid lost wakeups.
+Threading parallel_first_result supplies the lanes, cooperative cancellation,
+exception propagation and join. SAT is published as usual; UNSAT requires
+all 1+donations final job regions to report UNSAT. Pre-cancellation or partial
+exhaustion cannot report UNSAT. A bounded donation budget prevents uncontrolled
+growth. No pre-built frontier or dedicated additional thread pool is used.
+
+The first heuristic splits the current decision node, not an arbitrary
+shallow ancestor, and restarts the donor rather than resuming a serialized
+continuation. It may create tiny or uneven jobs, revisit search, and copy a
+large learned database while holding the queue mutex. These are explicit
+experimental tradeoffs. Copied clauses are charged to the donor search time;
+recipient construction counts only subsequent solver construction. Record
+actual donations and inherited clause counts alongside previous counters.
+Benchmark --donate N enables dynamic splitting with maximum N donations
+(positive N requires lanes>0 and depth=target=share=0). Zero keeps previous
+strategies. Tests cover truth-table differential checks, SAT only in a
+donated branch, complete UNSAT, donation limits, no-worker execution, empty
+CNF, cancellation and exception wake-up. Existing tests remain intact.

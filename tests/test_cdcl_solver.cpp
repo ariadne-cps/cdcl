@@ -122,6 +122,22 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                 } else {
                     ARIADNE_TESTING_PROVE(result.assignment.empty());
                 }
+                const auto dynamic = solve_cdcl_dynamic_partitioned(pool, 4u, clauses, 8u);
+                ARIADNE_TESTING_PROVE(dynamic.status == (expected_sat ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT));
+                ARIADNE_TESTING_PROVE(dynamic.donations <= 8u);
+                if (expected_sat) {
+                    ARIADNE_TESTING_PROVE(dynamic.assignment.size() == 4u);
+                    for (const auto& clause: clauses) {
+                        Bool any = false;
+                        for (auto literal: clause) {
+                            any = any or (dynamic.assignment[literal.variable()] == std::optional<Bool>(literal.positive()));
+                        }
+                        ARIADNE_TESTING_PROVE(any);
+                    }
+                } else {
+                    ARIADNE_TESTING_PROVE(dynamic.unsatisfiable_jobs == dynamic.donations + 1u);
+                    ARIADNE_TESTING_PROVE(dynamic.assignment.empty());
+                }
                 for (SizeType depth: {1u, 3u}) {
                     const auto partitioned = solve_cdcl_partitioned(pool, 4u, clauses, depth);
                     ARIADNE_TESTING_PROVE(partitioned.status == (expected_sat ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT));
@@ -383,6 +399,67 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
         ARIADNE_TESTING_PROVE(work.decisions == 2u);
     }
 
+    Void test_cdcl_dynamic_partitioned() {
+        const auto unlimited = std::numeric_limits<SizeType>::max();
+        const std::vector<Clause> conditional{
+            {BooleanLiteral(0u), BooleanLiteral(1u), BooleanLiteral(2u)},
+            {BooleanLiteral(0u), BooleanLiteral(1u), BooleanLiteral(2u, false)},
+            {BooleanLiteral(0u), BooleanLiteral(1u, false), BooleanLiteral(2u)},
+            {BooleanLiteral(0u), BooleanLiteral(1u, false), BooleanLiteral(2u, false)}
+        };
+        // Only the donated positive x0 branch can be SAT.
+        const std::vector<Clause> late_unsat{
+            {BooleanLiteral(4u), BooleanLiteral(5u)},
+            {BooleanLiteral(4u, false), BooleanLiteral(5u)},
+            {BooleanLiteral(4u), BooleanLiteral(5u, false)},
+            {BooleanLiteral(4u, false), BooleanLiteral(5u, false)}
+        };
+        for (SizeType workers: {0u, 3u}) {
+            ThreadPool pool(workers);
+            for (SizeType limit: {0u, 1u, 8u}) {
+                CdclWorkStatistics work;
+                const auto sat = solve_cdcl_dynamic_partitioned(pool, 3u, conditional,
+                    limit, 0u, unlimited, {}, &work);
+                ARIADNE_TESTING_PROVE(sat.status == CdclSolveStatus::SAT);
+                ARIADNE_TESTING_PROVE(sat.assignment.size() == 3u);
+                ARIADNE_TESTING_PROVE(sat.assignment[0u] == std::optional<Bool>(true));
+                ARIADNE_TESTING_PROVE(sat.donations <= limit);
+                ARIADNE_TESTING_PROVE(work.donated_exclusions == sat.donations);
+                if (workers == 0u || limit == 0u) {
+                    ARIADNE_TESTING_PROVE(sat.donations == 0u);
+                } else {
+                    ARIADNE_TESTING_PROVE(sat.donations > 0u);
+                }
+                const auto unsat = solve_cdcl_dynamic_partitioned(pool, 6u, late_unsat,
+                    limit, 0u, unlimited, {}, &work);
+                ARIADNE_TESTING_PROVE(unsat.status == CdclSolveStatus::UNSAT);
+                ARIADNE_TESTING_PROVE(unsat.unsatisfiable_jobs == unsat.donations + 1u);
+                ARIADNE_TESTING_PROVE(unsat.started_jobs == unsat.unsatisfiable_jobs);
+                ARIADNE_TESTING_PROVE(work.searches == unsat.started_jobs);
+                ARIADNE_TESTING_PROVE(work.donated_exclusions == unsat.donations);
+                ARIADNE_TESTING_PROVE(unsat.donations <= limit);
+                if (workers != 0u && limit != 0u) {
+                    ARIADNE_TESTING_PROVE(unsat.donations > 0u);
+                }
+            }
+            const std::vector<Clause> empty;
+            const std::vector<Clause> contradiction{{}};
+            ARIADNE_TESTING_PROVE(solve_cdcl_dynamic_partitioned(pool, 0u, empty, 8u).status == CdclSolveStatus::SAT);
+            const auto root_unsat = solve_cdcl_dynamic_partitioned(pool, 0u, contradiction, 8u);
+            ARIADNE_TESTING_PROVE(root_unsat.status == CdclSolveStatus::UNSAT);
+            ARIADNE_TESTING_PROVE(root_unsat.donations == 0u);
+            std::stop_source stop;
+            stop.request_stop();
+            const auto cancelled = solve_cdcl_dynamic_partitioned(pool, 6u, late_unsat,
+                8u, 0u, unlimited, stop.get_token());
+            ARIADNE_TESTING_PROVE(cancelled.status == CdclSolveStatus::UNKNOWN);
+            ARIADNE_TESTING_PROVE(cancelled.started_jobs == 0u);
+            const std::vector<Clause> invalid{{BooleanLiteral(6u)}};
+            ARIADNE_TESTING_EXPECT_THROWS(std::out_of_range,
+                solve_cdcl_dynamic_partitioned(pool, 6u, invalid, 8u));
+        }
+    }
+
     Void test_cdcl_solver() {
         {
             ARIADNE_TESTING_NOTE("Root propagation and single-shot solve");
@@ -569,5 +646,6 @@ int main(int argc, char **argv) {
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_partitioned);
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_adaptive_partitioned);
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_clause_exchange);
+    ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_dynamic_partitioned);
     return Ariadne::Testing::run_logging_suite(ariadne_test_suite, argc, argv);
 }

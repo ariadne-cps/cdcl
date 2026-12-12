@@ -30,6 +30,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -99,6 +101,144 @@ class CdclClauseExchange {
     std::vector<Entry> _entries;
 };
 
+// The scheduler owns whole jobs, not another solver's mutable trail.
+class CdclWorkDistributor {
+  public:
+    using Formula = std::vector<BooleanClause>;
+
+    CdclWorkDistributor(const Formula& original, SizeType lanes, SizeType limit)
+        : _original(original), _lanes(lanes), _limit(limit) {
+        // An empty optional denotes the initial job using the original CNF.
+        _pending.emplace_back(std::nullopt);
+        update_demand();
+    }
+
+    struct Job {
+        std::optional<Formula> restricted;
+    };
+
+    std::optional<Job> take(std::stop_token stop) {
+        // Register before locking, and unregister after releasing the lock.
+        // Locking in the callback prevents a lost wake-up on cancellation.
+        std::stop_callback wake(stop, [this] {
+            std::lock_guard wake_lock(_mutex);
+            _ready.notify_all();
+        });
+        std::unique_lock lock(_mutex);
+        _ready.wait(lock, [&] {
+            return stop.stop_requested() || not _pending.empty() || _active == 0u;
+        });
+        if (stop.stop_requested() || _pending.empty()) {
+            return std::nullopt;
+        }
+        Job job{std::move(_pending.front())};
+        _pending.pop_front();
+        ++_active;
+        ++_started;
+        update_demand();
+        return job;
+    }
+
+    const Formula& formula(const Job& job) const {
+        return job.restricted ? *job.restricted : _original;
+    }
+
+    void finish(CdclSolveStatus status) {
+        std::lock_guard lock(_mutex);
+        --_active;
+        if (status == CdclSolveStatus::UNSAT) {
+            ++_unsatisfiable;
+        }
+        update_demand();
+        _ready.notify_all();
+    }
+
+    bool try_donate(CdclSolver& solver, SizeType variable) {
+        if (not _demand.load(std::memory_order_relaxed)) {
+            return false;
+        }
+        std::lock_guard lock(_mutex);
+        if (solver._stop.stop_requested() || _donations >= _limit ||
+            _active + _pending.size() >= _lanes) {
+            return false;
+        }
+
+        // All decision literals above root define the current node.
+        // Implied literals are already consequences of the restricted CNF.
+        BooleanClause cube;
+        for (SizeType index: solver._trail) {
+            const auto& assignment = solver._assignment[index];
+            if (assignment.decision_level != 0u && not assignment.reason_clause) {
+                cube.emplace_back(index, assignment.value == 1);
+            }
+        }
+        cube.emplace_back(variable, not solver._positive_first);
+
+        // Copy before adding the new exclusion. Older exclusions and learned
+        // clauses are valid constraints/consequences of the donor's region.
+        Formula child = solver._original_clauses;
+        child.insert(child.end(), solver._learned_clauses.begin(), solver._learned_clauses.end());
+        for (auto literal: cube) {
+            child.push_back({literal});
+        }
+        const SizeType inherited = solver._learned_clauses.size();
+
+        // Restrict the donor permanently, even across nonchronological
+        // backjumps. Its old learning remains valid under strengthening.
+        BooleanClause exclusion;
+        exclusion.reserve(cube.size());
+        for (auto literal: cube) {
+            exclusion.push_back(-literal);
+        }
+        if (solver._decision_level() != 0u) {
+            solver._backtrack_to_level(0u);
+            ++solver._cdcl_statistics.boolean_backtracks;
+        }
+        solver._add_learned_clause(exclusion);
+        ++solver._cdcl_statistics.donated_exclusions;
+
+        _pending.emplace_back(std::move(child));
+        ++_donations;
+        _inherited += inherited;
+        update_demand();
+        _ready.notify_one();
+        return true;
+    }
+
+    CdclSolveStatus solve(CdclSolver& solver, std::stop_token stop) {
+        solver._distributor = this;
+        return solver.solve_boolean(stop);
+    }
+
+    // Read only after every lane has joined.
+    void summarize(CdclDynamicPartitionResult& result) const {
+        result.donations = _donations;
+        result.started_jobs = _started;
+        result.unsatisfiable_jobs = _unsatisfiable;
+        result.inherited_clauses = _inherited;
+    }
+
+  private:
+    // Called with the queue lock held, or before the scheduler is published.
+    void update_demand() {
+        _demand.store(_donations < _limit && _active + _pending.size() < _lanes,
+                      std::memory_order_relaxed);
+    }
+
+    const Formula& _original;
+    const SizeType _lanes;
+    const SizeType _limit;
+    std::mutex _mutex;
+    std::condition_variable _ready;
+    std::deque<std::optional<Formula>> _pending;
+    std::atomic<bool> _demand{false};
+    SizeType _active = 0u;
+    SizeType _started = 0u;
+    SizeType _unsatisfiable = 0u;
+    SizeType _donations = 0u;
+    SizeType _inherited = 0u;
+};
+
 bool CdclSolver::_globally_derived(SizeType clause_index) const {
     if (clause_index < this->_original_clause_count()) {
         return clause_index < _global_original_count;
@@ -149,7 +289,10 @@ CdclSolveStatus CdclSolver::solve(
     _complete = complete;
     _encountered_unknown = false;
 
-    SearchOutcome outcome = this->_search_boolean();
+    SearchOutcome outcome;
+    do {
+        outcome = this->_search_boolean();
+    } while (outcome.restart_at_root && not _stop.stop_requested());
     if (_stop.stop_requested()) {
         return CdclSolveStatus::UNKNOWN;
     }
@@ -241,7 +384,7 @@ std::optional<CdclSolver::SearchOutcome> CdclSolver::_propagate_child_outcome(
     if (_stop.stop_requested()) {
         return SearchOutcome::exhausted();
     }
-    if (outcome.found) {
+    if (outcome.found || outcome.restart_at_root) {
         return outcome;
     }
     if (outcome.backjump_level.has_value()) {
@@ -294,6 +437,10 @@ CdclSolver::SearchOutcome CdclSolver::_search_boolean() {
         return SearchOutcome::exhausted();
     }
 
+    if (_distributor != nullptr && _distributor->try_donate(*this, variable)) {
+        return SearchOutcome::restart();
+    }
+
     ++_cdcl_statistics.boolean_decisions;
     SizeType parent_level = this->_decision_level();
 
@@ -334,7 +481,9 @@ void CdclWorkStatistics::record(
     decisions += statistics.boolean_decisions;
     propagations += statistics.boolean_propagations;
     conflicts += statistics.boolean_conflicts;
-    learned_clauses += statistics.learned_clauses - statistics.shared_clauses_imported;
+    learned_clauses += statistics.learned_clauses - statistics.shared_clauses_imported
+                       - statistics.donated_exclusions;
+    donated_exclusions += statistics.donated_exclusions;
     shared_published += statistics.shared_clauses_published;
     shared_imported += statistics.shared_clauses_imported;
     shared_local += statistics.shared_clauses_local;
@@ -632,6 +781,47 @@ CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
         result.status = CdclSolveStatus::SAT;
         result.assignment = std::move(*winner);
     } else if (result.unsatisfiable_partitions == result.partition_count) {
+        result.status = CdclSolveStatus::UNSAT;
+    }
+    return result;
+}
+
+CdclDynamicPartitionResult solve_cdcl_dynamic_partitioned(
+    ThreadPool& pool, SizeType variable_count,
+    const std::vector<BooleanClause>& clauses, SizeType max_donations,
+    SizeType lanes, SizeType learned_clause_limit, std::stop_token stop,
+    CdclWorkStatistics* work) {
+    WorkRecorder recorder(work);
+    const SizeType available = pool.num_threads() + 1u;
+    const SizeType count = lanes == 0u ? available : std::min(lanes, available);
+    CdclWorkDistributor distributor(clauses, count, max_donations);
+
+    auto winner = parallel_first_result(
+        pool, count,
+        [&](SizeType, std::stop_token token) -> std::optional<CdclAssignment> {
+            while (auto job = distributor.take(token)) {
+                const auto start = recorder.stamp();
+                CdclSolver solver(variable_count, distributor.formula(*job), learned_clause_limit);
+                const auto search_start = recorder.stamp();
+                const auto status = distributor.solve(solver, token);
+                recorder.record(solver, status, start, search_start);
+                if (status == CdclSolveStatus::SAT) {
+                    auto model = solver.assignment();
+                    distributor.finish(status);
+                    return model;
+                }
+                distributor.finish(status);
+            }
+            return std::nullopt;
+        },
+        count, stop);
+
+    CdclDynamicPartitionResult result;
+    distributor.summarize(result);
+    if (winner) {
+        result.status = CdclSolveStatus::SAT;
+        result.assignment = std::move(*winner);
+    } else if (result.unsatisfiable_jobs == result.donations + 1u) {
         result.status = CdclSolveStatus::UNSAT;
     }
     return result;

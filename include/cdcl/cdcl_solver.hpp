@@ -42,6 +42,7 @@ namespace Ariadne {
 
 class ThreadPool;
 class CdclClauseExchange;
+class CdclWorkDistributor;
 
 //! The complete-assignment callback must certify a model to return CERTIFIED.
 //! REJECTED means proven infeasible; UNKNOWN means inconclusive.
@@ -94,6 +95,8 @@ class CdclSolver : protected CdclState {
 
   private:
     friend class CdclClauseExchange;
+    friend class CdclWorkDistributor;
+    CdclWorkDistributor* _distributor = nullptr;
     //! Check the provenance of a clause in the restricted formula.
     bool _globally_derived(SizeType clause_index) const;
     //! Import globally derived clauses only at the root decision level.
@@ -109,12 +112,15 @@ class CdclSolver : protected CdclState {
     struct SearchOutcome {
         Bool found = false;
         std::optional<SizeType> backjump_level;
+        Bool restart_at_root = false;
         /** @brief Represent a branch with no satisfying model. */
         static SearchOutcome exhausted() { return {}; }
         /** @brief Represent a branch containing a satisfying assignment. */
         static SearchOutcome satisfied() { return {true, std::nullopt}; }
         /** @brief Request a backjump to an earlier decision level. */
         static SearchOutcome backjump(SizeType level) { return {false, level}; }
+        /** @brief Unwind all search frames after a donated cube is excluded. */
+        static SearchOutcome restart() { return {false, std::nullopt, true}; }
     };
 
     /** @brief Search Boolean assignments with learning and backtracking. */
@@ -155,6 +161,7 @@ struct CdclWorkStatistics {
     SizeType shared_published = 0u;
     SizeType shared_imported = 0u;
     SizeType shared_local = 0u;
+    SizeType donated_exclusions = 0u;
     std::chrono::nanoseconds construction_time{};
     std::chrono::nanoseconds search_time{};
     std::chrono::nanoseconds longest_search_time{};
@@ -248,6 +255,35 @@ CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
     SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
     std::stop_token stop = {}, CdclWorkStatistics* work = nullptr,
     SizeType shared_clause_width = 0u);
+
+/** @brief Result of demand-driven splitting of running pure-CNF searches. */
+struct CdclDynamicPartitionResult {
+    CdclSolveStatus status = CdclSolveStatus::UNKNOWN;
+    CdclAssignment assignment;
+    SizeType donations = 0u;
+    SizeType started_jobs = 0u;
+    SizeType unsatisfiable_jobs = 0u;
+    SizeType inherited_clauses = 0u; //!< Sum of donor learned/exclusion clauses copied to recipients.
+};
+
+/** @brief Run CDCL with cooperative donation of decision cubes to idle lanes.
+ *  @details Begin with one job. When queued plus running jobs are fewer than
+ *  available lanes, an active solver may donate the opposite branch at a
+ *  decision point. The recipient inherits the donor's current restricted
+ *  formula and learned clauses, plus units for the donated cube. The donor
+ *  adds the negation of the cube as a local exclusion and restarts at root,
+ *  retaining its learned clauses. The resulting jobs have disjoint model
+ *  spaces. At most max_donations splits occur (zero disables donation).
+ *  UNSAT requires proof of all jobs; cancellation without a published model
+ *  or complete exhaustion returns UNKNOWN. No cross-job clause exchange or
+ *  theory callbacks are used. Zero lanes uses pool capacity plus the caller.
+ */
+CdclDynamicPartitionResult solve_cdcl_dynamic_partitioned(
+    ThreadPool& pool, SizeType variable_count,
+    const std::vector<BooleanClause>& clauses, SizeType max_donations,
+    SizeType lanes = 0u,
+    SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
+    std::stop_token stop = {}, CdclWorkStatistics* work = nullptr);
 
 } // namespace Ariadne
 #endif // ARIADNE_CDCL_SOLVER_HPP
