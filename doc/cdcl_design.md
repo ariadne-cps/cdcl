@@ -361,3 +361,24 @@ mid-search work splitting is introduced. Compare --share 0,2,4,8 with
 --work 1; shorter clauses need not be more useful and exchange costs are
 part of elapsed time. The bounded log and root-only imports are experimental
 policy choices, not a claim of optimal performance.
+
+### 2026-12-12 - Clause exchange experiment and GCC shadow diagnostic
+
+Adaptive UNSAT pigeonhole measurements (11 samples, 3 warm-ups, 48
+configurations) showed identical logical work counters at fixed hole count
+and target across all tested lane counts and shared widths 0, 2, 4, 8.
+With eight lanes and target 8, median wall times for widths 0, 2, 4, 8
+were respectively 4.188, 4.337, 4.238, 4.362 ms (8 holes) and
+28.780, 29.135, 29.973, 29.169 ms (9 holes). At width 8 the respective
+publication/import counts were 48/302 and 1/7. No eligible short clause
+was rejected for local provenance in these experiments. Target 16 also
+showed no logical work reduction. Keep sharing disabled by default; the
+result does not establish that exchange is useless for other CNFs or
+import policies. Prioritize dynamic splitting of dominant search jobs
+and a broader benchmark suite.
+
+GCC 13 with -Wshadow -Werror rejects the nested job timer named start
+because the enclosing adaptive preparation timer has the same name.
+Rename the outer timer to preparation_start and update its elapsed-time
+expression. No timing boundaries, solver semantics, compiler flags or
+test expectations change.

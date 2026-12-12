@@ -522,7 +522,7 @@ CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
         throw std::invalid_argument("CDCL target partition count must be positive");
     }
     CdclAdaptivePartitionResult result;
-    const auto start = std::chrono::steady_clock::now();
+    const auto preparation_start = std::chrono::steady_clock::now();
     std::vector<PartitionPrefix> frontier;
     const auto finish_preparation = [&] {
         // Release all preparation states, also on early termination.
@@ -530,7 +530,7 @@ CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
             prefix.probe.reset();
         }
         result.preparation_time = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now() - start);
+            std::chrono::steady_clock::now() - preparation_start);
     };
     if (stop.stop_requested()) {
         finish_preparation();
