@@ -94,8 +94,9 @@ int main(int argc, const char* argv[]) {
         Bench::Parameter<unsigned> target("target", "Positive=adaptive target prefixes (requires depth=0)", {0u});
         Bench::Parameter<unsigned> samples("samples", "Measured runs", {5u});
         Bench::Parameter<unsigned> work("work", "1=collect aggregate CDCL work diagnostics", {0u});
+        Bench::Parameter<unsigned> share("share", "Maximum shared clause width (0=disabled)", {0u});
         Bench::Matrix matrix;
-        matrix.add(holes).add(excess).add(lanes).add(depth).add(target).add(samples).add(work);
+        matrix.add(holes).add(excess).add(lanes).add(depth).add(target).add(samples).add(work).add(share);
 
         Bench::CommandLine cli;
         ThreadManager::instance();
@@ -108,16 +109,17 @@ int main(int argc, const char* argv[]) {
         Bench::Runner runner(cli, matrix.combinations());
         Bench::Report report("CDCL parallel strategies (construction + solve, nanoseconds)", cli.summary_fields());
         report.set_parameter_header(matrix.header());
-        report.set_dimension_columns({{"Holes"}, {"Excess"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Samples"}, {"Work"}});
-        Bench::Table work_table({{"Holes"}, {"Excess"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Samples"},
+        report.set_dimension_columns({{"Holes"}, {"Excess"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Samples"}, {"Work"}, {"Share"}});
+        Bench::Table work_table({{"Holes"}, {"Excess"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Samples"}, {"Share"},
                                {"Searches"}, {"SAT"}, {"UNSAT"}, {"UNKNOWN"},
                                {"Decisions"}, {"Propagations"}, {"Conflicts"}, {"Learned"},
+                               {"Published"}, {"Imported"}, {"Local rejected"},
                                {"Sum construct (ns)"}, {"Sum solve (ns)"}, {"Longest job (ns)"}},
                               Bench::TableOptions::ruled());
         bool has_work = false;
         Bench::Report preparation("CDCL adaptive preparation (nanoseconds; counts from last sample)", cli.summary_fields());
         preparation.set_parameter_header(matrix.header());
-        preparation.set_dimension_columns({{"Holes"}, {"Excess"}, {"Lanes"}, {"Target"}, {"Work"}, {"Retained"}, {"Pruned"}, {"Probes"}});
+        preparation.set_dimension_columns({{"Holes"}, {"Excess"}, {"Lanes"}, {"Target"}, {"Work"}, {"Share"}, {"Retained"}, {"Pruned"}, {"Probes"}});
         preparation.set_table_options(Bench::TableOptions::ruled());
         bool has_preparation = false;
         report.set_table_options(Bench::TableOptions::ruled());
@@ -129,7 +131,8 @@ int main(int argc, const char* argv[]) {
             const SizeType requested = configuration.value(target);
             const unsigned n = configuration.value(samples);
             const unsigned diagnostics = configuration.value(work);
-            if (diagnostics > 1u || h == 0u || h > 32u || e > 1u || l > 64u || n == 0u || split > 16u ||
+            const SizeType width = configuration.value(share);
+            if (width > 64u || (width != 0u && l == 0u) || diagnostics > 1u || h == 0u || h > 32u || e > 1u || l > 64u || n == 0u || split > 16u ||
                 requested > 4096u || (requested > 0u && (split != 0u || l == 0u))) {
                 throw std::invalid_argument("Invalid portfolio benchmark parameters");
             }
@@ -145,7 +148,7 @@ int main(int argc, const char* argv[]) {
             Bench::Samples preparation_samples;
             CdclWorkStatistics work_stats;
             auto* work_output = diagnostics != 0u ? &work_stats : nullptr;
-            std::array<Bench::Samples, 11u> work_samples;
+            std::array<Bench::Samples, 14u> work_samples;
             unsigned round = 0u;
             runner.configuration_started(configuration);
             const Bench::Samples durations = runner.run(
@@ -173,17 +176,17 @@ int main(int argc, const char* argv[]) {
                         }
                     } else if (requested > 0u) {
                         adaptive = solve_cdcl_adaptive_partitioned(pool, variables, clauses, requested, l,
-                            std::numeric_limits<SizeType>::max(), {}, work_output);
+                            std::numeric_limits<SizeType>::max(), {}, work_output, width);
                         status = adaptive.status;
                         model = std::move(adaptive.assignment);
                     } else if (split == 0u) {
                         auto result = solve_cdcl_portfolio(pool, variables, clauses, l,
-                            std::numeric_limits<SizeType>::max(), {}, work_output);
+                            std::numeric_limits<SizeType>::max(), {}, work_output, width);
                         status = result.status;
                         model = std::move(result.assignment);
                     } else {
                         auto result = solve_cdcl_partitioned(pool, variables, clauses, split, l,
-                            std::numeric_limits<SizeType>::max(), {}, work_output);
+                            std::numeric_limits<SizeType>::max(), {}, work_output, width);
                         status = result.status;
                         model = std::move(result.assignment);
                     }
@@ -193,11 +196,14 @@ int main(int argc, const char* argv[]) {
                         preparation_samples.add(static_cast<double>(adaptive.preparation_time.count()));
                     }
                     if (work_output && round >= runner.warmups()) {
-                        const std::array<double, 11u> values{
+                        const std::array<double, 14u> values{
                             static_cast<double>(work_stats.searches), static_cast<double>(work_stats.sat),
                             static_cast<double>(work_stats.unsat), static_cast<double>(work_stats.unknown),
                             static_cast<double>(work_stats.decisions), static_cast<double>(work_stats.propagations),
                             static_cast<double>(work_stats.conflicts), static_cast<double>(work_stats.learned_clauses),
+                            static_cast<double>(work_stats.shared_published),
+                            static_cast<double>(work_stats.shared_imported),
+                            static_cast<double>(work_stats.shared_local),
                             static_cast<double>(work_stats.construction_time.count()),
                             static_cast<double>(work_stats.search_time.count()),
                             static_cast<double>(work_stats.longest_search_time.count())
@@ -213,12 +219,12 @@ int main(int argc, const char* argv[]) {
                         throw std::runtime_error("Invalid CDCL portfolio result");
                     }
                 });
-            report.add_row({std::to_string(h), std::to_string(e), std::to_string(l), std::to_string(split), std::to_string(requested), std::to_string(n), std::to_string(diagnostics)},
+            report.add_row({std::to_string(h), std::to_string(e), std::to_string(l), std::to_string(split), std::to_string(requested), std::to_string(n), std::to_string(diagnostics), std::to_string(width)},
                            Bench::summarize(durations));
             if (work_output) {
                 has_work = true;
                 std::vector<std::string> row{std::to_string(h), std::to_string(e), std::to_string(l),
-                    std::to_string(split), std::to_string(requested), std::to_string(n)};
+                    std::to_string(split), std::to_string(requested), std::to_string(n), std::to_string(width)};
                 for (const auto& metric: work_samples) {
                     row.push_back(Bench::Table::number(Bench::summarize(metric).median));
                 }
@@ -227,7 +233,7 @@ int main(int argc, const char* argv[]) {
             if (requested > 0u) {
                 has_preparation = true;
                 preparation.add_row({std::to_string(h), std::to_string(e), std::to_string(l),
-                                     std::to_string(requested), std::to_string(diagnostics), std::to_string(adaptive.partition_count),
+                                     std::to_string(requested), std::to_string(diagnostics), std::to_string(width), std::to_string(adaptive.partition_count),
                                      std::to_string(adaptive.pruned_partitions), std::to_string(adaptive.propagation_probes)},
                                     Bench::summarize(preparation_samples));
             }

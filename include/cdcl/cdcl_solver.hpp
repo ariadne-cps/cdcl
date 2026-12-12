@@ -41,6 +41,7 @@
 namespace Ariadne {
 
 class ThreadPool;
+class CdclClauseExchange;
 
 //! The complete-assignment callback must certify a model to return CERTIFIED.
 //! REJECTED means proven infeasible; UNKNOWN means inconclusive.
@@ -92,6 +93,18 @@ class CdclSolver : protected CdclState {
     using CdclState::ConflictAnalysis;
 
   private:
+    friend class CdclClauseExchange;
+    //! Check the provenance of a clause in the restricted formula.
+    bool _globally_derived(SizeType clause_index) const;
+    //! Import globally derived clauses only at the root decision level.
+    void _import_shared_clauses();
+
+    CdclClauseExchange* _exchange = nullptr;
+    SizeType _global_original_count = 0u;
+    SizeType _exchange_job = 0u;
+    SizeType _exchange_cursor = 0u;
+    std::vector<unsigned char> _global_learned;
+
     /** @brief Describe whether recursive search succeeded or requires backjumping. */
     struct SearchOutcome {
         Bool found = false;
@@ -138,7 +151,10 @@ struct CdclWorkStatistics {
     SizeType decisions = 0u;
     SizeType propagations = 0u;
     SizeType conflicts = 0u;
-    SizeType learned_clauses = 0u;
+    SizeType learned_clauses = 0u; //!< Locally learned, excluding imports.
+    SizeType shared_published = 0u;
+    SizeType shared_imported = 0u;
+    SizeType shared_local = 0u;
     std::chrono::nanoseconds construction_time{};
     std::chrono::nanoseconds search_time{};
     std::chrono::nanoseconds longest_search_time{};
@@ -151,6 +167,9 @@ struct CdclWorkStatistics {
 // Optional work outputs on parallel APIs are reset at entry and aggregated
 // after each job. The caller must not access the output until return or share
 // it across concurrent invocations. A null output disables timing/aggregation.
+// A positive shared_clause_width enables an invocation-local, bounded exchange
+// of globally derived clauses up to that many literals. Zero disables it.
+// Import is at root only; no theory callbacks or sharing between invocations.
 
 /** @brief Result of an independent pure-CNF portfolio search. */
 struct CdclPortfolioResult {
@@ -170,7 +189,8 @@ CdclPortfolioResult solve_cdcl_portfolio(
     ThreadPool& pool, SizeType variable_count,
     const std::vector<BooleanClause>& clauses, SizeType lanes = 0u,
     SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
-    std::stop_token stop = {}, CdclWorkStatistics* work = nullptr);
+    std::stop_token stop = {}, CdclWorkStatistics* work = nullptr,
+    SizeType shared_clause_width = 0u);
 
 /** @brief Result of a disjoint decision-prefix search. */
 struct CdclPartitionResult {
@@ -189,14 +209,15 @@ struct CdclPartitionResult {
  *  A zero depth represents one unsplit search. Depth must not exceed the
  *  variable count and must be smaller than the bit width of SizeType.
  *  The input CNF must remain immutable until return. No theory callbacks or
- *  learned-clause sharing are used.
+ *  learned-clause sharing is enabled by default.
  */
 CdclPartitionResult solve_cdcl_partitioned(
     ThreadPool& pool, SizeType variable_count,
     const std::vector<BooleanClause>& clauses, SizeType split_depth,
     SizeType lanes = 0u,
     SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
-    std::stop_token stop = {}, CdclWorkStatistics* work = nullptr);
+    std::stop_token stop = {}, CdclWorkStatistics* work = nullptr,
+    SizeType shared_clause_width = 0u);
 
 /** @brief Result and preparation diagnostics for propagation-guided partitioning. */
 struct CdclAdaptivePartitionResult {
@@ -218,14 +239,15 @@ struct CdclAdaptivePartitionResult {
  *  found during preparation, before any partitions are scheduled. Workers
  *  dynamically acquire retained prefixes. Cancellation returns UNKNOWN unless
  *  a conclusive result has already been established. No theory callbacks or
- *  clause sharing are used; input CNF must remain immutable until return.
+ *  clause sharing is enabled by default; input CNF must remain immutable until return.
  */
 CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
     ThreadPool& pool, SizeType variable_count,
     const std::vector<BooleanClause>& clauses, SizeType target_partitions,
     SizeType lanes = 0u,
     SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
-    std::stop_token stop = {}, CdclWorkStatistics* work = nullptr);
+    std::stop_token stop = {}, CdclWorkStatistics* work = nullptr,
+    SizeType shared_clause_width = 0u);
 
 } // namespace Ariadne
 #endif // ARIADNE_CDCL_SOLVER_HPP

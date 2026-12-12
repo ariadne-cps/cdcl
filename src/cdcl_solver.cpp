@@ -32,12 +32,96 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
 #include "threading/parallel_first.hpp"
 
 namespace Ariadne {
+
+// One exchange per top-level invocation. The append-only log has a fixed
+// capacity; once full, later publications are ignored. Canonical keys prevent
+// duplicate publication. Only proof-certified clauses enter the exchange.
+class CdclClauseExchange {
+  public:
+    explicit CdclClauseExchange(SizeType width) : _width(width) {}
+
+    SizeType width() const { return _width; }
+
+    CdclSolveStatus solve(CdclSolver& solver, std::stop_token stop,
+                          SizeType global_original_count, SizeType job,
+                          SizeType offset = 0u, Bool positive_first = false) {
+        solver._exchange = this;
+        solver._global_original_count = global_original_count;
+        solver._exchange_job = job;
+        return solver.solve_boolean(stop, offset, positive_first);
+    }
+
+    bool publish(const BooleanClause& clause, SizeType job) {
+        if (clause.empty() || clause.size() > _width) {
+            return false;
+        }
+        std::vector<Int> key;
+        key.reserve(clause.size());
+        for (auto literal: clause) {
+            key.push_back(literal.dimacs());
+        }
+        std::sort(key.begin(), key.end());
+        key.erase(std::unique(key.begin(), key.end()), key.end());
+        std::lock_guard lock(_mutex);
+        if (_entries.size() >= 4096u || not _keys.insert(std::move(key)).second) {
+            return false;
+        }
+        _entries.push_back({job, clause});
+        return true;
+    }
+
+    std::vector<BooleanClause> read(SizeType& cursor, SizeType job) {
+        std::vector<BooleanClause> result;
+        std::lock_guard lock(_mutex);
+        for (; cursor < _entries.size(); ++cursor) {
+            if (_entries[cursor].job != job) {
+                result.push_back(_entries[cursor].clause);
+            }
+        }
+        return result;
+    }
+
+  private:
+    struct Entry {
+        SizeType job;
+        BooleanClause clause;
+    };
+    SizeType _width;
+    std::mutex _mutex;
+    std::set<std::vector<Int>> _keys;
+    std::vector<Entry> _entries;
+};
+
+bool CdclSolver::_globally_derived(SizeType clause_index) const {
+    if (clause_index < this->_original_clause_count()) {
+        return clause_index < _global_original_count;
+    }
+    return _global_learned.at(clause_index - this->_original_clause_count()) != 0u;
+}
+
+void CdclSolver::_import_shared_clauses() {
+    // At root, newly introduced units cannot be lost by a later backtrack.
+    // Avoid duplicate imports of clauses already learned by this solver.
+    for (const auto& clause: _exchange->read(_exchange_cursor, _exchange_job)) {
+        const auto known = [&](const BooleanClause& existing) {
+            return existing.size() == clause.size() &&
+                   std::is_permutation(existing.begin(), existing.end(), clause.begin());
+        };
+        if (std::any_of(_learned_clauses.begin(), _learned_clauses.end(), known)) {
+            continue;
+        }
+        this->_add_learned_clause(clause);
+        _global_learned.push_back(1u);
+        ++_cdcl_statistics.shared_clauses_imported;
+    }
+}
 
 CdclSolver::CdclSolver(
     SizeType variable_count,
@@ -114,7 +198,9 @@ CdclSolver::SearchOutcome CdclSolver::_handle_conflict(
     }
 
     SizeType conflict_level = this->_decision_level();
-    ConflictAnalysis analysis = this->_analyze_boolean_conflict(clause_index);
+    std::vector<SizeType> proof_sources;
+    ConflictAnalysis analysis = this->_analyze_boolean_conflict(
+        clause_index, _exchange != nullptr ? &proof_sources : nullptr);
     ++_cdcl_statistics.boolean_conflicts_analyzed;
     _cdcl_statistics.learned_clause_literals += analysis.learned_clause.size();
     _cdcl_statistics.last_learned_clause_literals = analysis.learned_clause.size();
@@ -122,7 +208,22 @@ CdclSolver::SearchOutcome CdclSolver::_handle_conflict(
         this->_current_level_literal_count(analysis.learned_clause);
     _cdcl_statistics.last_backjump_level = analysis.backjump_level;
 
+    bool globally_derived = false;
+    if (_exchange != nullptr) {
+        globally_derived = std::all_of(proof_sources.begin(), proof_sources.end(),
+            [this](SizeType source) { return this->_globally_derived(source); });
+    }
     SizeType learned_index = this->_add_learned_clause(analysis.learned_clause);
+    if (_exchange != nullptr) {
+        _global_learned.push_back(globally_derived ? 1u : 0u);
+        if (analysis.learned_clause.size() <= _exchange->width()) {
+            if (not globally_derived) {
+                ++_cdcl_statistics.shared_clauses_local;
+            } else if (_exchange->publish(analysis.learned_clause, _exchange_job)) {
+                ++_cdcl_statistics.shared_clauses_published;
+            }
+        }
+    }
     if (not theory_conflict) {
         _last_boolean_conflict_clause.reset();
     }
@@ -155,6 +256,9 @@ std::optional<CdclSolver::SearchOutcome> CdclSolver::_propagate_child_outcome(
 CdclSolver::SearchOutcome CdclSolver::_search_boolean() {
     if (_stop.stop_requested()) {
         return SearchOutcome::exhausted();
+    }
+    if (_exchange != nullptr && this->_decision_level() == 0u) {
+        this->_import_shared_clauses();
     }
     if (not this->_unit_propagate()) {
         return this->_handle_conflict(*_last_boolean_conflict_clause, false);
@@ -230,7 +334,10 @@ void CdclWorkStatistics::record(
     decisions += statistics.boolean_decisions;
     propagations += statistics.boolean_propagations;
     conflicts += statistics.boolean_conflicts;
-    learned_clauses += statistics.learned_clauses;
+    learned_clauses += statistics.learned_clauses - statistics.shared_clauses_imported;
+    shared_published += statistics.shared_clauses_published;
+    shared_imported += statistics.shared_clauses_imported;
+    shared_local += statistics.shared_clauses_local;
     construction_time += construction;
     search_time += search;
     longest_search_time = std::max(longest_search_time, construction + search);
@@ -275,8 +382,12 @@ class WorkRecorder {
 CdclPortfolioResult solve_cdcl_portfolio(
     ThreadPool& pool, SizeType variable_count,
     const std::vector<BooleanClause>& clauses, SizeType lanes,
-    SizeType learned_clause_limit, std::stop_token stop, CdclWorkStatistics* work) {
+    SizeType learned_clause_limit, std::stop_token stop, CdclWorkStatistics* work, SizeType shared_clause_width) {
     WorkRecorder recorder(work);
+    std::unique_ptr<CdclClauseExchange> exchange;
+    if (shared_clause_width != 0u) {
+        exchange = std::make_unique<CdclClauseExchange>(shared_clause_width);
+    }
     const SizeType available = pool.num_threads() + 1u;
     const SizeType count = lanes == 0u ? available : std::min(lanes, available);
     auto winner = parallel_first_result(
@@ -285,7 +396,9 @@ CdclPortfolioResult solve_cdcl_portfolio(
             const auto start = recorder.stamp();
             CdclSolver solver(variable_count, clauses, learned_clause_limit);
             const auto search_start = recorder.stamp();
-            const auto status = solver.solve_boolean(token, lane / 2u, lane % 2u != 0u);
+            const auto status = exchange
+                ? exchange->solve(solver, token, clauses.size(), lane, lane / 2u, lane % 2u != 0u)
+                : solver.solve_boolean(token, lane / 2u, lane % 2u != 0u);
             recorder.record(solver, status, start, search_start);
             if (status == CdclSolveStatus::UNKNOWN) {
                 return std::nullopt;
@@ -303,8 +416,12 @@ CdclPortfolioResult solve_cdcl_portfolio(
 CdclPartitionResult solve_cdcl_partitioned(
     ThreadPool& pool, SizeType variable_count,
     const std::vector<BooleanClause>& clauses, SizeType split_depth,
-    SizeType lanes, SizeType learned_clause_limit, std::stop_token stop, CdclWorkStatistics* work) {
+    SizeType lanes, SizeType learned_clause_limit, std::stop_token stop, CdclWorkStatistics* work, SizeType shared_clause_width) {
     WorkRecorder recorder(work);
+    std::unique_ptr<CdclClauseExchange> exchange;
+    if (shared_clause_width != 0u) {
+        exchange = std::make_unique<CdclClauseExchange>(shared_clause_width);
+    }
     if (split_depth > variable_count ||
         split_depth >= std::numeric_limits<SizeType>::digits) {
         throw std::invalid_argument("Invalid CDCL partition depth");
@@ -318,8 +435,8 @@ CdclPartitionResult solve_cdcl_partitioned(
     auto winner = parallel_first_result(
         pool, count,
         [&](SizeType partition, std::stop_token token) -> std::optional<Witness> {
-            // Assumptions are root unit clauses in a private formula. In
-            // particular, learned clauses are only valid within this prefix.
+            // Assumptions are root unit clauses in a private formula. Only
+            // clauses proved without local premises are eligible for exchange.
             const auto start = recorder.stamp();
             auto restricted = clauses;
             for (SizeType variable = 0u; variable < split_depth; ++variable) {
@@ -328,7 +445,9 @@ CdclPartitionResult solve_cdcl_partitioned(
             }
             CdclSolver solver(variable_count, restricted, learned_clause_limit);
             const auto search_start = recorder.stamp();
-            const auto status = solver.solve_boolean(token);
+            const auto status = exchange
+                ? exchange->solve(solver, token, clauses.size(), partition)
+                : solver.solve_boolean(token);
             recorder.record(solver, status, start, search_start);
             if (status == CdclSolveStatus::SAT) {
                 return Witness{solver.assignment(), partition};
@@ -393,8 +512,12 @@ struct PartitionPrefix {
 CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
     ThreadPool& pool, SizeType variable_count,
     const std::vector<BooleanClause>& clauses, SizeType target_partitions,
-    SizeType lanes, SizeType learned_clause_limit, std::stop_token stop, CdclWorkStatistics* work) {
+    SizeType lanes, SizeType learned_clause_limit, std::stop_token stop, CdclWorkStatistics* work, SizeType shared_clause_width) {
     WorkRecorder recorder(work);
+    std::unique_ptr<CdclClauseExchange> exchange;
+    if (shared_clause_width != 0u) {
+        exchange = std::make_unique<CdclClauseExchange>(shared_clause_width);
+    }
     if (target_partitions == 0u) {
         throw std::invalid_argument("CDCL target partition count must be positive");
     }
@@ -491,7 +614,9 @@ CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
             }
             CdclSolver solver(variable_count, restricted, learned_clause_limit);
             const auto search_start = recorder.stamp();
-            const auto status = solver.solve_boolean(token);
+            const auto status = exchange
+                ? exchange->solve(solver, token, clauses.size(), index)
+                : solver.solve_boolean(token);
             recorder.record(solver, status, start, search_start);
             if (status == CdclSolveStatus::SAT) {
                 return solver.assignment();

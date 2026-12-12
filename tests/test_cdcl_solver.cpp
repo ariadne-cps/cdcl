@@ -139,6 +139,40 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                         ARIADNE_TESTING_PROVE(partitioned.assignment.empty());
                     }
                 }
+                // Run the same truth-table oracle with clause sharing enabled.
+                for (SizeType strategy: {0u, 1u, 2u}) {
+                    CdclSolveStatus shared_status;
+                    CdclAssignment shared_model;
+                    if (strategy == 0u) {
+                        auto shared = solve_cdcl_portfolio(pool, 4u, clauses, 0u,
+                            std::numeric_limits<SizeType>::max(), {}, nullptr, 3u);
+                        shared_status = shared.status;
+                        shared_model = std::move(shared.assignment);
+                    } else if (strategy == 1u) {
+                        auto shared = solve_cdcl_partitioned(pool, 4u, clauses, 2u, 0u,
+                            std::numeric_limits<SizeType>::max(), {}, nullptr, 3u);
+                        shared_status = shared.status;
+                        shared_model = std::move(shared.assignment);
+                    } else {
+                        auto shared = solve_cdcl_adaptive_partitioned(pool, 4u, clauses, 3u, 0u,
+                            std::numeric_limits<SizeType>::max(), {}, nullptr, 3u);
+                        shared_status = shared.status;
+                        shared_model = std::move(shared.assignment);
+                    }
+                    ARIADNE_TESTING_PROVE(shared_status == (expected_sat ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT));
+                    if (expected_sat) {
+                        ARIADNE_TESTING_PROVE(shared_model.size() == 4u);
+                        for (const auto& clause: clauses) {
+                            Bool any = false;
+                            for (auto literal: clause) {
+                                any = any or (shared_model[literal.variable()] == std::optional<Bool>(literal.positive()));
+                            }
+                            ARIADNE_TESTING_PROVE(any);
+                        }
+                    } else {
+                        ARIADNE_TESTING_PROVE(shared_model.empty());
+                    }
+                }
                 for (SizeType target: {1u, 3u, 8u}) {
                     const auto adaptive = solve_cdcl_adaptive_partitioned(pool, 4u, clauses, target);
                     ARIADNE_TESTING_PROVE(adaptive.status == (expected_sat ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT));
@@ -307,6 +341,46 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
             ARIADNE_TESTING_PROVE(cancelled.propagation_probes == 0u);
             ARIADNE_TESTING_PROVE(cancelled.unsatisfiable_partitions == 0u);
         }
+    }
+
+    Void test_cdcl_clause_exchange() {
+        const auto unlimited = std::numeric_limits<SizeType>::max();
+        ThreadPool serial(0u);
+        // The negative x0 partition is UNSAT, but the positive partition
+        // is SAT. Any learned clause transferred must be valid in both.
+        const std::vector<Clause> conditional{
+            {BooleanLiteral(0u), BooleanLiteral(1u), BooleanLiteral(2u)},
+            {BooleanLiteral(0u), BooleanLiteral(1u), BooleanLiteral(2u, false)},
+            {BooleanLiteral(0u), BooleanLiteral(1u, false), BooleanLiteral(2u)},
+            {BooleanLiteral(0u), BooleanLiteral(1u, false), BooleanLiteral(2u, false)}
+        };
+        CdclWorkStatistics work;
+        const auto conditional_result = solve_cdcl_adaptive_partitioned(
+            serial, 3u, conditional, 2u, 1u, unlimited, {}, &work, 4u);
+        ARIADNE_TESTING_PROVE(conditional_result.status == CdclSolveStatus::SAT);
+        ARIADNE_TESTING_PROVE(conditional_result.assignment[0u] == std::optional<Bool>(true));
+        ARIADNE_TESTING_PROVE(work.searches == 2u && work.unsat == 1u && work.sat == 1u);
+        ARIADNE_TESTING_PROVE(work.shared_published > 0u && work.shared_imported > 0u);
+
+        // A contradiction independent of the first variable produces a
+        // globally valid learned unit, usable in a disjoint later prefix.
+        const std::vector<Clause> unsat_formula{
+            {BooleanLiteral(1u), BooleanLiteral(2u)},
+            {BooleanLiteral(1u, false), BooleanLiteral(2u)},
+            {BooleanLiteral(1u), BooleanLiteral(2u, false)},
+            {BooleanLiteral(1u, false), BooleanLiteral(2u, false)}
+        };
+        const auto fixed = solve_cdcl_partitioned(serial, 3u, unsat_formula, 1u, 1u,
+                                                   unlimited, {}, &work, 1u);
+        ARIADNE_TESTING_PROVE(fixed.status == CdclSolveStatus::UNSAT);
+        ARIADNE_TESTING_PROVE(fixed.unsatisfiable_partitions == 2u);
+        ARIADNE_TESTING_PROVE(work.shared_published > 0u && work.shared_imported > 0u);
+        ARIADNE_TESTING_PROVE(work.decisions == 1u);
+        const auto unshared = solve_cdcl_partitioned(serial, 3u, unsat_formula, 1u, 1u,
+                                                      unlimited, {}, &work);
+        ARIADNE_TESTING_PROVE(unshared.status == CdclSolveStatus::UNSAT);
+        ARIADNE_TESTING_PROVE(work.shared_published == 0u && work.shared_imported == 0u);
+        ARIADNE_TESTING_PROVE(work.decisions == 2u);
     }
 
     Void test_cdcl_solver() {
@@ -494,5 +568,6 @@ int main(int argc, char **argv) {
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_portfolio);
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_partitioned);
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_adaptive_partitioned);
+    ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_clause_exchange);
     return Ariadne::Testing::run_logging_suite(ariadne_test_suite, argc, argv);
 }

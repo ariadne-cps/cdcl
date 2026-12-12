@@ -320,3 +320,44 @@ learned under root-unit assumptions. A local learned clause C in a prefix P
 is not generally implied by the original formula F; only (not P or C) is
 necessarily implied by F. A shared clause must be globally justified, not
 merely short in the restricted CNF. Do not export unguarded local clauses.
+
+### 2026-12-12 - Aggregate work results and proof-filtered clause exchange
+
+The instrumented UNSAT experiments confirmed that adaptive target 8, compared
+with the one-lane portfolio, raises decisions from 1792 to 7987 (8 holes)
+and 4608 to 25437 (9 holes), propagations from 18761 to 58283 and 52571 to
+187814, and conflicts from 770 to 4109 and 1794 to 11829. At eight lanes
+median wall times were 4.251 and 27.998 ms; the longest jobs took 4.163 and
+27.876 ms. Cumulative construction took 0.104 and 0.124 ms, preparation
+0.049 and 0.054 ms. Thus extra logical search and a dominant partition are
+clear limitations, not prefix construction. These counts establish extra
+work, not its complete causal attribution. Target 16 increased counts further.
+
+Introduce optional exchange of short globally derived clauses, disabled by
+default (--share 0). An invocation-local append-only log holds up to 4096
+unique clauses, filtered by literal count and deduplicated by sorted DIMACS
+keys. In a restricted formula only the original CNF prefix is globally valid;
+local root units are not. During conflict analysis, optionally record the
+initial conflict and all resolution reasons. A learned clause is globally
+valid iff all proof sources have global provenance (original CNF, certified
+previous learned clause, or import). This is a conservative inductive proof
+filter: local sources disqualify a clause, even if independently entailed.
+Root literals are retained by the existing resolution procedure. Do not
+merely append all prefix guards: these would be trivially satisfied in other
+disjoint partitions. No root conflict is exported. Import at root only,
+including at solver startup; this avoids losing units on non-root backtracks.
+The strategy does not force restarts, so a long subtree may receive few
+imports. Mutex-protected log operations do not mutate another solver's
+state. All three parallel strategies use the same mechanism, with the same
+original clause ordering and assumptions as before.
+
+Work diagnostics now distinguish local learned clauses from imports, and
+report unique publications, actual imports and short clauses rejected for
+local provenance. CdclStatistics.learned_clauses still counts insertions
+including imports. Tests exercise sharing with truth-table differential
+oracles, a negative UNSAT prefix followed by a positive SAT prefix, and
+transfer of a global unit between disjoint prefixes. No theory sharing or
+mid-search work splitting is introduced. Compare --share 0,2,4,8 with
+--work 1; shorter clauses need not be more useful and exchange costs are
+part of elapsed time. The bounded log and root-only imports are experimental
+policy choices, not a claim of optimal performance.

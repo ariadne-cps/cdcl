@@ -352,7 +352,12 @@ std::vector<BooleanLiteral> CdclState::_resolve_on_variable(
     return resolved;
 }
 
-CdclState::ConflictAnalysis CdclState::_analyze_boolean_conflict(SizeType conflict_clause_index) {
+CdclState::ConflictAnalysis CdclState::_analyze_boolean_conflict(SizeType conflict_clause_index,
+                                     std::vector<SizeType>* proof_sources) {
+    if (proof_sources != nullptr) {
+        proof_sources->clear();
+        proof_sources->push_back(conflict_clause_index);
+    }
     this->_bump_learned_clause_activity(conflict_clause_index);
     ConflictAnalysis analysis;
     const auto& conflict_clause = this->_clause(conflict_clause_index);
@@ -380,6 +385,9 @@ CdclState::ConflictAnalysis CdclState::_analyze_boolean_conflict(SizeType confli
                 static_cast<unsigned>(current_level) & static_cast<unsigned>(has_reason) & static_cast<unsigned>(appears_in_clause);
             if (resolvable) {
                 SizeType reason_index = *assignment.reason_clause;
+                if (proof_sources != nullptr) {
+                    proof_sources->push_back(reason_index);
+                }
                 this->_bump_learned_clause_activity(reason_index);
                 analysis.learned_clause = this->_resolve_on_variable(
                     analysis.learned_clause,
