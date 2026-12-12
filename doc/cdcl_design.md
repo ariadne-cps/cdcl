@@ -587,3 +587,63 @@ planted SAT and all five industrial cases, including timeouts. Do not
 choose strategies based on the unknown true SAT/UNSAT result in a
 production solver. Keep separate strategies available; defer automatic
 selection or a mixed portfolio until more representative measurements.
+
+### 2026-12-12 - Parallel planted and industrial comparison
+
+All 90 planted SAT configurations (36 portfolio, 36 adaptive, 18 dynamic)
+completed with five samples, two warm-ups and 3000 ms deadline. The nine
+instances are sizes 125,150,200, seeds 1..3. Best median milliseconds
+per instance (prior one-lane baseline / portfolio / adaptive / dynamic):
+125/1 72.694/1.490/0.398/1.540;
+125/2 65.010/5.501/2.191/21.540;
+125/3 0.301/0.391/0.446/0.415;
+150/1 100.145/8.025/7.345/23.257;
+150/2 7.365/8.155/7.918/2.914;
+150/3 2854.481/141.313/16.443/75.437;
+200/1 277.567/287.172/113.316/113.790;
+200/2 timeout/134.835/107.553/340.617;
+200/3 2298.194/847.899/374.699/1064.562.
+Adaptive wins seven of nine among parallel strategies. Fixed-configuration
+geometric mean speedups on the eight instances with measured baseline:
+portfolio four lanes share 0/4 = 2.817/2.743, eight lanes = 4.505/4.345;
+adaptive four lanes target 8/16 = 3.049/3.459, eight lanes = 7.571/5.396;
+dynamic four/eight lanes donation limit eight = 3.652/4.362.
+The missing baseline is excluded from all geometric means, but all
+strategies solved it within the deadline. The best adaptive median is
+107.553 ms, a budget-to-median ratio of 27.89, not an observed speedup.
+The maximum measured overall speedup is 182.8x on 125/1; search order
+rather than hardware scaling dominates such values. Portfolio share
+width four slowed all 18 paired planted configurations (geometric mean
+time increase 2.94%); median imported count is zero in all 18 despite
+publication. Root-only imports may explain this observation.
+
+Industrial DIMACS: 30/50 configurations completed. Both difficult
+ssa2670-141 and ssa2670-130 timed out in warm-up in all ten tested
+parallel configurations per instance, as in the one-lane calibration.
+Best median milliseconds (baseline / portfolio / adaptive / dynamic):
+ssa7552-038 SAT 0.469/0.624/1.271/0.730;
+ssa7552-158 SAT 0.433/0.353/1.001/0.567;
+ssa0432-003 UNSAT 4.511/1.152/2.829/3.599.
+For ssa7552-038, adaptive preparation alone took 0.746--1.322 ms,
+more than the complete one-lane solve. This suggests an opportunity
+to avoid eager partition preparation on easy large formulas. No
+timeout duration is used as a successful runtime.
+
+The planted results invalidate a general SAT preference for portfolio
+inferred from the single random SAT example. Adaptive is the strongest
+current synthetic strategy across both outcomes; portfolio is strongest
+on the three completed industrial instances among tested parallel
+strategies. These are small, parameter-tuned sets, not a held-out
+validation suite. Retain all strategies for controlled comparison.
+Next design an opt-in hybrid with a fixed global lane budget: full-CNF
+portfolio lanes concurrently with disjoint adaptive partitions, a
+single cancellation/termination policy, no nested oversubscription,
+and independently attributable counters. Keep exchange restricted to
+the portfolio group initially. Consider delayed activation of expensive
+partition preparation as a separate experiment, not an assumption
+about SAT/UNSAT. Independently address the sequential bottleneck
+through profiling and sound learned-clause retention/reduction,
+branching and restart experiments before drawing industrial conclusions.
+The two unresolved industrial instances remain in future completion-rate
+comparisons; a larger budget may be useful for calibration, but does not
+replace algorithmic improvement. No solver changes in this entry.
