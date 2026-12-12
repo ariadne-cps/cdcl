@@ -536,3 +536,54 @@ matched. This validates the initial real-input benchmark path on this
 instance, not general industrial performance. Compare further SAT and
 UNSAT circuit instances using the deadline; keep per-instance results
 and report completion rates separately from speedups.
+
+### 2026-12-12 - Bounded planted, industrial and parallel random experiments
+
+The timeout commit passed Ubuntu, macOS, Windows, Sanitizers and Coverage;
+Format remains for apply-format. The watchdog behaved as intended: planted
+200 seed 2 timed out during warm-up, no timing summary was emitted, and
+seed 3 completed. At the 3000 ms cooperative deadline, planted completed
+14/15 configurations, all known SAT. Medians in ms for seeds 1,2,3:
+80: 2.579/2.110/1.346; 100: 2.720/13.444/5.901;
+125: 72.694/65.010/0.301; 150: 100.145/7.365/2854.481;
+200: 277.567/timeout/2298.194. The hard 150/3 and 200/3 instances had
+67360 and 56448 conflicts respectively. Retain the timed-out instance
+when comparing completion rates; do not impute a 3000 ms measured runtime.
+
+Industrial calibration with the same deadline completed three of five
+SATLIB circuit instances: ssa7552-038 SAT 0.469 ms, ssa7552-158 SAT
+0.433 ms, ssa0432-003 UNSAT 4.511 ms. Both ssa2670-141 and ssa2670-130
+(expected UNSAT) timed out during warm-up. These two are useful tests of
+whether parallel search can solve an instance within the same budget.
+
+Random 3-SAT, density approximately 4.3, sizes 100/125/150, seeds 1..3:
+all 126 configurations (54 portfolio, 36 adaptive, 36 dynamic) completed
+with 5 samples and 2 warm-ups, 3000 ms limit. Eight instances were UNSAT
+(sequential reference) and 150/3 SAT (validated witness). Best median
+milliseconds per instance (one-lane share 0 baseline / portfolio / adaptive
+/ dynamic):
+100/1 22.064/9.093/4.761/10.061;
+100/2 35.230/8.683/5.603/15.407;
+100/3 90.628/32.076/14.853/53.791;
+125/1 315.650/110.427/41.243/128.430;
+125/2 408.313/147.807/68.263/221.824;
+125/3 105.444/50.432/42.609/58.603;
+150/1 412.482/102.983/48.517/131.758;
+150/2 496.787/156.859/60.573/247.903;
+150/3 2084.889/23.150/35.132/71.212.
+Fixed-configuration geometric mean speedups over eight UNSAT instances:
+portfolio four lanes share 0/4 = 1.091/2.275, eight lanes = 1.215/2.956;
+adaptive four lanes target 8/16 = 3.537/3.969, eight lanes = 4.207/5.580;
+dynamic four lanes donation limit 8/32 = 2.086/2.086, eight lanes =
+2.043/2.065. Portfolio width four improved all 16 paired parallel UNSAT
+configurations (2.085x geometric mean at four lanes, 2.434x at eight).
+For the single SAT instance 150/3, four-lane portfolio without sharing
+achieved 90.06x overall speedup; adaptive four lanes target eight 59.35x;
+dynamic four lanes limit 32 29.28x. This is a search-order effect rather
+than an estimate of hardware scaling. A single SAT instance does not
+establish a SAT-wide strategy ranking. The adaptive strategy achieved
+the best observed time for all eight UNSAT instances. Next compare
+planted SAT and all five industrial cases, including timeouts. Do not
+choose strategies based on the unknown true SAT/UNSAT result in a
+production solver. Keep separate strategies available; defer automatic
+selection or a mixed portfolio until more representative measurements.
