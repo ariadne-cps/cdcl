@@ -88,9 +88,10 @@ int main(int argc, const char* argv[]) {
         Bench::Parameter<unsigned> holes("holes", "Pigeonhole size", {3u, 4u, 5u});
         Bench::Parameter<unsigned> excess("excess", "Extra pigeons (0=SAT, 1=UNSAT)", {0u, 1u});
         Bench::Parameter<unsigned> lanes("lanes", "Portfolio lanes including caller (0=baseline)", {0u, 1u, 2u, 4u, 8u, 16u});
+        Bench::Parameter<unsigned> depth("depth", "0=portfolio, positive=decision-prefix partition depth", {0u});
         Bench::Parameter<unsigned> samples("samples", "Measured runs", {5u});
         Bench::Matrix matrix;
-        matrix.add(holes).add(excess).add(lanes).add(samples);
+        matrix.add(holes).add(excess).add(lanes).add(depth).add(samples);
 
         Bench::CommandLine cli;
         ThreadManager::instance();
@@ -101,20 +102,24 @@ int main(int argc, const char* argv[]) {
         }
 
         Bench::Runner runner(cli, matrix.combinations());
-        Bench::Report report("CDCL portfolio (construction + solve, nanoseconds)", cli.summary_fields());
+        Bench::Report report("CDCL parallel strategies (construction + solve, nanoseconds)", cli.summary_fields());
         report.set_parameter_header(matrix.header());
-        report.set_dimension_columns({{"Holes"}, {"Excess"}, {"Lanes"}, {"Samples"}});
+        report.set_dimension_columns({{"Holes"}, {"Excess"}, {"Lanes"}, {"Depth"}, {"Samples"}});
         report.set_table_options(Bench::TableOptions::ruled());
         matrix.for_each([&](const Bench::Configuration& configuration) {
             const SizeType h = configuration.value(holes);
             const SizeType e = configuration.value(excess);
             const SizeType l = configuration.value(lanes);
+            const SizeType split = configuration.value(depth);
             const unsigned n = configuration.value(samples);
-            if (h == 0u || h > 32u || e > 1u || l > 64u || n == 0u) {
+            if (h == 0u || h > 32u || e > 1u || l > 64u || n == 0u || split > 16u) {
                 throw std::invalid_argument("Invalid portfolio benchmark parameters");
             }
             const auto clauses = make_pigeonhole(h + e, h);
             const SizeType variables = (h + e) * h;
+            if (split > variables) {
+                throw std::invalid_argument("Partition depth exceeds variable count");
+            }
             ThreadPool pool(l == 0u ? 0u : l - 1u);
             CdclSolveStatus status = CdclSolveStatus::UNKNOWN;
             CdclAssignment model;
@@ -132,8 +137,12 @@ int main(int argc, const char* argv[]) {
                         if (status == CdclSolveStatus::SAT) {
                             model = solver.assignment();
                         }
-                    } else {
+                    } else if (split == 0u) {
                         auto result = solve_cdcl_portfolio(pool, variables, clauses, l);
+                        status = result.status;
+                        model = std::move(result.assignment);
+                    } else {
+                        auto result = solve_cdcl_partitioned(pool, variables, clauses, split, l);
                         status = result.status;
                         model = std::move(result.assignment);
                     }
@@ -145,7 +154,7 @@ int main(int argc, const char* argv[]) {
                         throw std::runtime_error("Invalid CDCL portfolio result");
                     }
                 });
-            report.add_row({std::to_string(h), std::to_string(e), std::to_string(l), std::to_string(n)},
+            report.add_row({std::to_string(h), std::to_string(e), std::to_string(l), std::to_string(split), std::to_string(n)},
                            Bench::summarize(durations));
             runner.configuration_completed(configuration);
         });

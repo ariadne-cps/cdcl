@@ -122,6 +122,23 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                 } else {
                     ARIADNE_TESTING_PROVE(result.assignment.empty());
                 }
+                for (SizeType depth: {1u, 3u}) {
+                    const auto partitioned = solve_cdcl_partitioned(pool, 4u, clauses, depth);
+                    ARIADNE_TESTING_PROVE(partitioned.status == (expected_sat ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT));
+                    if (expected_sat) {
+                        ARIADNE_TESTING_PROVE(partitioned.assignment.size() == 4u);
+                        for (const auto& clause: clauses) {
+                            Bool any = false;
+                            for (auto literal: clause) {
+                                any = any or (partitioned.assignment[literal.variable()] == std::optional<Bool>(literal.positive()));
+                            }
+                            ARIADNE_TESTING_PROVE(any);
+                        }
+                    } else {
+                        ARIADNE_TESTING_PROVE(partitioned.unsatisfiable_partitions == partitioned.partition_count);
+                        ARIADNE_TESTING_PROVE(partitioned.assignment.empty());
+                    }
+                }
             }
             const std::vector<Clause> empty;
             const std::vector<Clause> contradiction{{}};
@@ -139,6 +156,55 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
             ARIADNE_TESTING_PROVE(positive_solver.solve_boolean({}, 1u, true) == CdclSolveStatus::SAT);
             const auto positive_model = positive_solver.assignment();
             ARIADNE_TESTING_PROVE(positive_model == CdclAssignment({true, true}));
+        }
+    }
+
+    Void test_cdcl_partitioned() {
+        for (SizeType workers: {0u, 3u}) {
+            ThreadPool pool(workers);
+            for (SizeType depth: {0u, 1u, 2u, 4u}) {
+                // All earlier prefixes can be UNSAT; a single SAT prefix must
+                // still win, and its model must satisfy the original formula.
+                const std::vector<Clause> last_prefix{
+                    {BooleanLiteral(0u)}, {BooleanLiteral(1u)},
+                    {BooleanLiteral(2u)}, {BooleanLiteral(3u)}
+                };
+                const auto sat = solve_cdcl_partitioned(pool, 4u, last_prefix, depth);
+                ARIADNE_TESTING_PROVE(sat.status == CdclSolveStatus::SAT);
+                ARIADNE_TESTING_PROVE(sat.assignment == CdclAssignment({true, true, true, true}));
+                ARIADNE_TESTING_PROVE(sat.partition_count == (SizeType{1u} << depth));
+                ARIADNE_TESTING_PROVE(sat.winning_partition == sat.partition_count - 1u);
+                ARIADNE_TESTING_PROVE(sat.unsatisfiable_partitions < sat.partition_count);
+
+                // No root contradiction: the four clauses exhaust all
+                // assignments of two variables in every prefix.
+                const std::vector<Clause> unsat_formula{
+                    {BooleanLiteral(0u), BooleanLiteral(1u)},
+                    {BooleanLiteral(0u, false), BooleanLiteral(1u)},
+                    {BooleanLiteral(0u), BooleanLiteral(1u, false)},
+                    {BooleanLiteral(0u, false), BooleanLiteral(1u, false)}
+                };
+                const auto unsat = solve_cdcl_partitioned(pool, 4u, unsat_formula, depth);
+                ARIADNE_TESTING_PROVE(unsat.status == CdclSolveStatus::UNSAT);
+                ARIADNE_TESTING_PROVE(unsat.unsatisfiable_partitions == unsat.partition_count);
+                ARIADNE_TESTING_PROVE(unsat.assignment.empty());
+                ARIADNE_TESTING_PROVE(not unsat.winning_partition.has_value());
+            }
+            const std::vector<Clause> empty;
+            const auto zero = solve_cdcl_partitioned(pool, 0u, empty, 0u);
+            ARIADNE_TESTING_PROVE(zero.status == CdclSolveStatus::SAT);
+            ARIADNE_TESTING_PROVE(zero.assignment.empty());
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument, solve_cdcl_partitioned(pool, 0u, empty, 1u));
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                solve_cdcl_partitioned(pool, std::numeric_limits<SizeType>::digits, empty,
+                    std::numeric_limits<SizeType>::digits));
+            std::stop_source stop;
+            stop.request_stop();
+            const auto cancelled = solve_cdcl_partitioned(pool, 4u, empty, 4u, 0u,
+                std::numeric_limits<SizeType>::max(), stop.get_token());
+            ARIADNE_TESTING_PROVE(cancelled.status == CdclSolveStatus::UNKNOWN);
+            ARIADNE_TESTING_PROVE(cancelled.unsatisfiable_partitions == 0u);
+            ARIADNE_TESTING_PROVE(not cancelled.winning_partition.has_value());
         }
     }
 
@@ -325,5 +391,6 @@ int main(int argc, char **argv) {
     ARIADNE_TESTING_SUITE("test_cdcl_solver");
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_solver);
     ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_portfolio);
+    ARIADNE_TESTING_ADD_TEST(TestCdclSolver, test_cdcl_partitioned);
     return Ariadne::Testing::run_logging_suite(ariadne_test_suite, argc, argv);
 }

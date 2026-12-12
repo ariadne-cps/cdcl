@@ -143,5 +143,31 @@ CdclPortfolioResult solve_cdcl_portfolio(
     SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
     std::stop_token stop = {});
 
+/** @brief Result of a disjoint decision-prefix search. */
+struct CdclPartitionResult {
+    CdclSolveStatus status = CdclSolveStatus::UNKNOWN;
+    CdclAssignment assignment;
+    SizeType partition_count = 0u;
+    SizeType unsatisfiable_partitions = 0u;
+    std::optional<SizeType> winning_partition;
+};
+
+/** @brief Search all assignments of the first split_depth variables as disjoint CNFs.
+ *  @details Each of the 2^split_depth prefixes is a separate complete search.
+ *  Workers dynamically acquire prefixes. A SAT model cancels other searches;
+ *  UNSAT requires proof of every prefix. Cancellation without a conclusive
+ *  result returns UNKNOWN. Zero lanes uses pool capacity plus the caller.
+ *  A zero depth represents one unsplit search. Depth must not exceed the
+ *  variable count and must be smaller than the bit width of SizeType.
+ *  The input CNF must remain immutable until return. No theory callbacks or
+ *  learned-clause sharing are used.
+ */
+CdclPartitionResult solve_cdcl_partitioned(
+    ThreadPool& pool, SizeType variable_count,
+    const std::vector<BooleanClause>& clauses, SizeType split_depth,
+    SizeType lanes = 0u,
+    SizeType learned_clause_limit = std::numeric_limits<SizeType>::max(),
+    std::stop_token stop = {});
+
 } // namespace Ariadne
 #endif // ARIADNE_CDCL_SOLVER_HPP

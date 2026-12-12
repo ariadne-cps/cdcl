@@ -215,3 +215,30 @@ benchmark. Initialize it before the test runner and report the worker count
 before each pool construction. Check actual pool size; retain both worker
 configurations, the exact model assertion and the full differential oracle.
 No solver or scheduler semantics are changed by this test harness fix.
+
+### 2026-12-12 - Disjoint decision-prefix partitioning
+
+User-reported Release-style timings on UNSAT pigeonhole cases with 6, 7 and
+8 holes (21 samples, 3 warm-ups) did not show a reliable portfolio speedup.
+For 8 holes median times were 10.169 ms sequential and 10.205, 10.722,
+11.204, 11.498 ms at 1, 2, 4, 8 lanes respectively. The 6-hole baseline
+had higher variability and almost identical minima to the one-lane run.
+These are observations on one machine, not universal performance claims.
+
+Introduce an opt-in partitioned solver. A fixed depth d defines 2^d
+mutually exclusive and collectively exhaustive assignments to the first d
+variables. Existing Threading first-result scheduling dynamically assigns
+prefix indices to lanes. Each search adds its prefix as root unit clauses
+in a private copy of the input CNF, so its learned clauses cannot leak to
+other partitions. SAT cancels remaining work; UNSAT requires every prefix
+to report UNSAT. An interrupted, incomplete exhaustion yields UNKNOWN.
+There is no adaptive splitting, prefix simplification before scheduling,
+clause sharing or theory integration yet. Copying clauses and restarting
+learning per prefix are deliberate costs of this first implementation.
+
+The existing pigeonhole benchmark now accepts --depth (0=portfolio,
+positive=partitioned; lanes=0 remains the sequential baseline for any depth).
+Compare multiple depths and lane counts, including one-lane partitioning
+to distinguish changed search work from parallel speedup. Differential
+and targeted tests check SAT witnesses, exhaustive UNSAT, empty formulas,
+invalid depths and pre-cancellation. Existing portfolio tests are preserved.

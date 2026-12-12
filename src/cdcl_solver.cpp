@@ -29,6 +29,7 @@
 #include "cdcl/cdcl_solver.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <stdexcept>
 #include <utility>
 
@@ -235,6 +236,54 @@ CdclPortfolioResult solve_cdcl_portfolio(
         },
         count, stop);
     return winner ? std::move(*winner) : CdclPortfolioResult{};
+}
+
+CdclPartitionResult solve_cdcl_partitioned(
+    ThreadPool& pool, SizeType variable_count,
+    const std::vector<BooleanClause>& clauses, SizeType split_depth,
+    SizeType lanes, SizeType learned_clause_limit, std::stop_token stop) {
+    if (split_depth > variable_count ||
+        split_depth >= std::numeric_limits<SizeType>::digits) {
+        throw std::invalid_argument("Invalid CDCL partition depth");
+    }
+    const SizeType count = SizeType{1u} << split_depth;
+    std::atomic<SizeType> unsatisfiable{0u};
+    struct Witness {
+        CdclAssignment assignment;
+        SizeType partition;
+    };
+    auto winner = parallel_first_result(
+        pool, count,
+        [&](SizeType partition, std::stop_token token) -> std::optional<Witness> {
+            // Assumptions are root unit clauses in a private formula. In
+            // particular, learned clauses are only valid within this prefix.
+            auto restricted = clauses;
+            for (SizeType variable = 0u; variable < split_depth; ++variable) {
+                const Bool positive = ((partition >> (split_depth - 1u - variable)) & 1u) != 0u;
+                restricted.push_back({BooleanLiteral(variable, positive)});
+            }
+            CdclSolver solver(variable_count, restricted, learned_clause_limit);
+            const auto status = solver.solve_boolean(token);
+            if (status == CdclSolveStatus::SAT) {
+                return Witness{solver.assignment(), partition};
+            }
+            if (status == CdclSolveStatus::UNSAT) {
+                unsatisfiable.fetch_add(1u, std::memory_order_relaxed);
+            }
+            return std::nullopt;
+        },
+        lanes, stop);
+    CdclPartitionResult result;
+    result.partition_count = count;
+    result.unsatisfiable_partitions = unsatisfiable.load(std::memory_order_relaxed);
+    if (winner) {
+        result.status = CdclSolveStatus::SAT;
+        result.assignment = std::move(winner->assignment);
+        result.winning_partition = winner->partition;
+    } else if (result.unsatisfiable_partitions == count) {
+        result.status = CdclSolveStatus::UNSAT;
+    }
+    return result;
 }
 
 } // namespace Ariadne
