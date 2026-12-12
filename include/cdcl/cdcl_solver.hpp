@@ -230,10 +230,10 @@ CdclPartitionResult solve_cdcl_partitioned(
 struct CdclAdaptivePartitionResult {
     CdclSolveStatus status = CdclSolveStatus::UNKNOWN;
     CdclAssignment assignment;
-    SizeType partition_count = 0u; //!< Viable prefixes submitted to search.
-    SizeType pruned_partitions = 0u; //!< Prefixes refuted during preparation.
+    SizeType partition_count = 0u;          //!< Viable prefixes submitted to search.
+    SizeType pruned_partitions = 0u;        //!< Prefixes refuted during preparation.
     SizeType unsatisfiable_partitions = 0u; //!< Scheduled prefixes proved UNSAT.
-    SizeType propagation_probes = 0u; //!< Number of preparation propagation calls.
+    SizeType propagation_probes = 0u;       //!< Number of preparation propagation calls.
     std::chrono::nanoseconds preparation_time{};
 };
 

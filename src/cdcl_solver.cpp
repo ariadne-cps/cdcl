@@ -354,7 +354,7 @@ CdclSolver::SearchOutcome CdclSolver::_handle_conflict(
     bool globally_derived = false;
     if (_exchange != nullptr) {
         globally_derived = std::all_of(proof_sources.begin(), proof_sources.end(),
-            [this](SizeType source) { return this->_globally_derived(source); });
+                                       [this](SizeType source) { return this->_globally_derived(source); });
     }
     SizeType learned_index = this->_add_learned_clause(analysis.learned_clause);
     if (_exchange != nullptr) {
@@ -481,8 +481,7 @@ void CdclWorkStatistics::record(
     decisions += statistics.boolean_decisions;
     propagations += statistics.boolean_propagations;
     conflicts += statistics.boolean_conflicts;
-    learned_clauses += statistics.learned_clauses - statistics.shared_clauses_imported
-                       - statistics.donated_exclusions;
+    learned_clauses += statistics.learned_clauses - statistics.shared_clauses_imported - statistics.donated_exclusions;
     donated_exclusions += statistics.donated_exclusions;
     shared_published += statistics.shared_clauses_published;
     shared_imported += statistics.shared_clauses_imported;
@@ -546,8 +545,8 @@ CdclPortfolioResult solve_cdcl_portfolio(
             CdclSolver solver(variable_count, clauses, learned_clause_limit);
             const auto search_start = recorder.stamp();
             const auto status = exchange
-                ? exchange->solve(solver, token, clauses.size(), lane, lane / 2u, lane % 2u != 0u)
-                : solver.solve_boolean(token, lane / 2u, lane % 2u != 0u);
+                                  ? exchange->solve(solver, token, clauses.size(), lane, lane / 2u, lane % 2u != 0u)
+                                  : solver.solve_boolean(token, lane / 2u, lane % 2u != 0u);
             recorder.record(solver, status, start, search_start);
             if (status == CdclSolveStatus::UNKNOWN) {
                 return std::nullopt;
@@ -595,8 +594,8 @@ CdclPartitionResult solve_cdcl_partitioned(
             CdclSolver solver(variable_count, restricted, learned_clause_limit);
             const auto search_start = recorder.stamp();
             const auto status = exchange
-                ? exchange->solve(solver, token, clauses.size(), partition)
-                : solver.solve_boolean(token);
+                                  ? exchange->solve(solver, token, clauses.size(), partition)
+                                  : solver.solve_boolean(token);
             recorder.record(solver, status, start, search_start);
             if (status == CdclSolveStatus::SAT) {
                 return Witness{solver.assignment(), partition};
@@ -764,8 +763,8 @@ CdclAdaptivePartitionResult solve_cdcl_adaptive_partitioned(
             CdclSolver solver(variable_count, restricted, learned_clause_limit);
             const auto search_start = recorder.stamp();
             const auto status = exchange
-                ? exchange->solve(solver, token, clauses.size(), index)
-                : solver.solve_boolean(token);
+                                  ? exchange->solve(solver, token, clauses.size(), index)
+                                  : solver.solve_boolean(token);
             recorder.record(solver, status, start, search_start);
             if (status == CdclSolveStatus::SAT) {
                 return solver.assignment();

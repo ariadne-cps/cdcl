@@ -38,13 +38,13 @@
 #include <vector>
 
 #include "cdcl/cdcl_solver.hpp"
-#include "threading/thread_pool.hpp"
+#include "cdcl_benchmark_deadline.hpp"
+#include "cdcl_benchmark_instances.hpp"
 #include "threading/thread_manager.hpp"
+#include "threading/thread_pool.hpp"
 #include "threading/threading_command_line_interface.hpp"
 
 #include "ariadne-benchmarking.hpp"
-#include "cdcl_benchmark_instances.hpp"
-#include "cdcl_benchmark_deadline.hpp"
 
 using namespace Ariadne;
 namespace Bench = Ariadne::Benchmarking;
@@ -105,17 +105,11 @@ int main(int argc, const char* argv[]) {
         Bench::Report report("CDCL parallel strategies (construction + solve, nanoseconds)", cli.summary_fields());
         report.set_parameter_header(matrix.header());
         report.set_dimension_columns({{"Family"}, {"Size"}, {"Variant"}, {"Seed"}, {"CNF"}, {"Expected"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Samples"}, {"Work"}, {"Share"}, {"Donate"}, {"Timeout (ms)"}});
-        Bench::Table work_table({{"Family"}, {"Size"}, {"Variant"}, {"Seed"}, {"CNF"}, {"Expected"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Samples"}, {"Share"}, {"Donate"}, {"Timeout (ms)"},
-                               {"Searches"}, {"SAT"}, {"UNSAT"}, {"UNKNOWN"},
-                               {"Decisions"}, {"Propagations"}, {"Conflicts"}, {"Learned"},
-                               {"Published"}, {"Imported"}, {"Local rejected"}, {"Donations"}, {"Inherited"},
-                               {"Sum construct (ns)"}, {"Sum solve (ns)"}, {"Longest job (ns)"}},
-                              Bench::TableOptions::ruled());
+        Bench::Table work_table({{"Family"}, {"Size"}, {"Variant"}, {"Seed"}, {"CNF"}, {"Expected"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Samples"}, {"Share"}, {"Donate"}, {"Timeout (ms)"}, {"Searches"}, {"SAT"}, {"UNSAT"}, {"UNKNOWN"}, {"Decisions"}, {"Propagations"}, {"Conflicts"}, {"Learned"}, {"Published"}, {"Imported"}, {"Local rejected"}, {"Donations"}, {"Inherited"}, {"Sum construct (ns)"}, {"Sum solve (ns)"}, {"Longest job (ns)"}},
+                                Bench::TableOptions::ruled());
         bool has_work = false;
-        Bench::Table timeout_table({{"Family"}, {"Size"}, {"Variant"}, {"Seed"}, {"CNF"}, {"Expected"},
-                                   {"Lanes"}, {"Depth"}, {"Target"}, {"Work"}, {"Share"}, {"Donate"},
-                                   {"Timeout (ms)"}, {"Warm-up"}, {"Measured completed"}, {"Requested"}},
-                                  Bench::TableOptions::ruled());
+        Bench::Table timeout_table({{"Family"}, {"Size"}, {"Variant"}, {"Seed"}, {"CNF"}, {"Expected"}, {"Lanes"}, {"Depth"}, {"Target"}, {"Work"}, {"Share"}, {"Donate"}, {"Timeout (ms)"}, {"Warm-up"}, {"Measured completed"}, {"Requested"}},
+                                   Bench::TableOptions::ruled());
         bool has_timeouts = false;
         bool has_completed = false;
         Bench::Report preparation("CDCL adaptive preparation (nanoseconds; counts from last sample)", cli.summary_fields());
@@ -194,8 +188,8 @@ int main(int argc, const char* argv[]) {
                     Deadline reference_deadline(timeout_ms);
                     CdclSolver reference(variables, clauses);
                     const auto reference_status = timeout_ms == 0u
-                        ? reference.solve()
-                        : reference.solve_boolean(reference_deadline.token());
+                                                    ? reference.solve()
+                                                    : reference.solve_boolean(reference_deadline.token());
                     if ((reference_status == CdclSolveStatus::UNKNOWN &&
                          not reference_deadline.token().stop_requested()) ||
                         (reference_status == CdclSolveStatus::SAT &&
@@ -220,7 +214,8 @@ int main(int argc, const char* argv[]) {
                         result += " (ref)";
                     } else {
                         result += *verdict == CdclSolveStatus::SAT
-                            ? " (witness; ref timeout)" : " (unverified; ref timeout)";
+                                    ? " (witness; ref timeout)"
+                                    : " (unverified; ref timeout)";
                     }
                 }
                 return result;
@@ -243,101 +238,100 @@ int main(int argc, const char* argv[]) {
             Bench::Samples durations;
             try {
                 durations = runner.run(
-                "construct-and-solve", n,
-                [&] {
-                    status = CdclSolveStatus::UNKNOWN;
-                    model.clear();
-                    if (timeout_ms != 0u) {
-                        deadline.emplace(timeout_ms);
-                    }
-                },
-                [&] {
-                    const auto token = deadline ? deadline->token() : std::stop_token{};
-                    if (l == 0u) {
-                        using Clock = std::chrono::steady_clock;
-                        const auto start = work_output ? Clock::now() : Clock::time_point{};
-                        CdclSolver solver(variables, clauses);
-                        const auto search_start = work_output ? Clock::now() : Clock::time_point{};
-                        status = timeout_ms == 0u ? solver.solve() : solver.solve_boolean(token);
-                        if (work_output) {
-                            const auto finish = Clock::now();
-                            work_stats = {};
-                            work_stats.record(solver.statistics(), status,
-                                std::chrono::duration_cast<std::chrono::nanoseconds>(search_start - start),
-                                std::chrono::duration_cast<std::chrono::nanoseconds>(finish - search_start));
+                    "construct-and-solve", n,
+                    [&] {
+                        status = CdclSolveStatus::UNKNOWN;
+                        model.clear();
+                        if (timeout_ms != 0u) {
+                            deadline.emplace(timeout_ms);
                         }
-                        if (status == CdclSolveStatus::SAT) {
-                            model = solver.assignment();
+                    },
+                    [&] {
+                        const auto token = deadline ? deadline->token() : std::stop_token{};
+                        if (l == 0u) {
+                            using Clock = std::chrono::steady_clock;
+                            const auto start = work_output ? Clock::now() : Clock::time_point{};
+                            CdclSolver solver(variables, clauses);
+                            const auto search_start = work_output ? Clock::now() : Clock::time_point{};
+                            status = timeout_ms == 0u ? solver.solve() : solver.solve_boolean(token);
+                            if (work_output) {
+                                const auto finish = Clock::now();
+                                work_stats = {};
+                                work_stats.record(solver.statistics(), status,
+                                                  std::chrono::duration_cast<std::chrono::nanoseconds>(search_start - start),
+                                                  std::chrono::duration_cast<std::chrono::nanoseconds>(finish - search_start));
+                            }
+                            if (status == CdclSolveStatus::SAT) {
+                                model = solver.assignment();
+                            }
+                        } else if (donation_limit > 0u) {
+                            dynamic = solve_cdcl_dynamic_partitioned(pool, variables, clauses, donation_limit, l,
+                                                                     std::numeric_limits<SizeType>::max(), token, work_output);
+                            status = dynamic.status;
+                            model = std::move(dynamic.assignment);
+                        } else if (requested > 0u) {
+                            adaptive = solve_cdcl_adaptive_partitioned(pool, variables, clauses, requested, l,
+                                                                       std::numeric_limits<SizeType>::max(), token, work_output, width);
+                            status = adaptive.status;
+                            model = std::move(adaptive.assignment);
+                        } else if (split == 0u) {
+                            auto result = solve_cdcl_portfolio(pool, variables, clauses, l,
+                                                               std::numeric_limits<SizeType>::max(), token, work_output, width);
+                            status = result.status;
+                            model = std::move(result.assignment);
+                        } else {
+                            auto result = solve_cdcl_partitioned(pool, variables, clauses, split, l,
+                                                                 std::numeric_limits<SizeType>::max(), token, work_output, width);
+                            status = result.status;
+                            model = std::move(result.assignment);
                         }
-                    } else if (donation_limit > 0u) {
-                        dynamic = solve_cdcl_dynamic_partitioned(pool, variables, clauses, donation_limit, l,
-                            std::numeric_limits<SizeType>::max(), token, work_output);
-                        status = dynamic.status;
-                        model = std::move(dynamic.assignment);
-                    } else if (requested > 0u) {
-                        adaptive = solve_cdcl_adaptive_partitioned(pool, variables, clauses, requested, l,
-                            std::numeric_limits<SizeType>::max(), token, work_output, width);
-                        status = adaptive.status;
-                        model = std::move(adaptive.assignment);
-                    } else if (split == 0u) {
-                        auto result = solve_cdcl_portfolio(pool, variables, clauses, l,
-                            std::numeric_limits<SizeType>::max(), token, work_output, width);
-                        status = result.status;
-                        model = std::move(result.assignment);
-                    } else {
-                        auto result = solve_cdcl_partitioned(pool, variables, clauses, split, l,
-                            std::numeric_limits<SizeType>::max(), token, work_output, width);
-                        status = result.status;
-                        model = std::move(result.assignment);
-                    }
-                },
-                [&] {
-                    const bool expired = deadline && deadline->token().stop_requested();
-                    deadline.reset();
-                    if (status == CdclSolveStatus::UNKNOWN && expired) {
-                        throw BenchmarkTimeout{};
-                    }
-                    if (status == CdclSolveStatus::UNKNOWN ||
-                        (verdict && status != *verdict) ||
-                        (status == CdclSolveStatus::SAT && (model.size() != variables || not satisfies(clauses, model)))) {
-                        throw std::runtime_error("Invalid CDCL portfolio result");
-                    }
-                    if (not verdict) {
-                        verdict = status;
-                        reference_verdict->observed = status;
-                    }
-                    if (requested > 0u && round >= runner.warmups()) {
-                        preparation_samples.add(static_cast<double>(adaptive.preparation_time.count()));
-                    }
-                    if (work_output && round >= runner.warmups()) {
-                        const std::array<double, 16u> values{
-                            static_cast<double>(work_stats.searches), static_cast<double>(work_stats.sat),
-                            static_cast<double>(work_stats.unsat), static_cast<double>(work_stats.unknown),
-                            static_cast<double>(work_stats.decisions), static_cast<double>(work_stats.propagations),
-                            static_cast<double>(work_stats.conflicts), static_cast<double>(work_stats.learned_clauses),
-                            static_cast<double>(work_stats.shared_published),
-                            static_cast<double>(work_stats.shared_imported),
-                            static_cast<double>(work_stats.shared_local),
-                            static_cast<double>(work_stats.donated_exclusions),
-                            static_cast<double>(dynamic.inherited_clauses),
-                            static_cast<double>(work_stats.construction_time.count()),
-                            static_cast<double>(work_stats.search_time.count()),
-                            static_cast<double>(work_stats.longest_search_time.count())
-                        };
-                        for (SizeType i = 0u; i < values.size(); ++i) {
-                            work_samples[i].add(values[i]);
+                    },
+                    [&] {
+                        const bool expired = deadline && deadline->token().stop_requested();
+                        deadline.reset();
+                        if (status == CdclSolveStatus::UNKNOWN && expired) {
+                            throw BenchmarkTimeout{};
                         }
-                    }
-                    ++round;
-                });
+                        if (status == CdclSolveStatus::UNKNOWN ||
+                            (verdict && status != *verdict) ||
+                            (status == CdclSolveStatus::SAT && (model.size() != variables || not satisfies(clauses, model)))) {
+                            throw std::runtime_error("Invalid CDCL portfolio result");
+                        }
+                        if (not verdict) {
+                            verdict = status;
+                            reference_verdict->observed = status;
+                        }
+                        if (requested > 0u && round >= runner.warmups()) {
+                            preparation_samples.add(static_cast<double>(adaptive.preparation_time.count()));
+                        }
+                        if (work_output && round >= runner.warmups()) {
+                            const std::array<double, 16u> values{
+                                static_cast<double>(work_stats.searches), static_cast<double>(work_stats.sat),
+                                static_cast<double>(work_stats.unsat), static_cast<double>(work_stats.unknown),
+                                static_cast<double>(work_stats.decisions), static_cast<double>(work_stats.propagations),
+                                static_cast<double>(work_stats.conflicts), static_cast<double>(work_stats.learned_clauses),
+                                static_cast<double>(work_stats.shared_published),
+                                static_cast<double>(work_stats.shared_imported),
+                                static_cast<double>(work_stats.shared_local),
+                                static_cast<double>(work_stats.donated_exclusions),
+                                static_cast<double>(dynamic.inherited_clauses),
+                                static_cast<double>(work_stats.construction_time.count()),
+                                static_cast<double>(work_stats.search_time.count()),
+                                static_cast<double>(work_stats.longest_search_time.count())};
+                            for (SizeType i = 0u; i < values.size(); ++i) {
+                                work_samples[i].add(values[i]);
+                            }
+                        }
+                        ++round;
+                    });
             } catch (const BenchmarkTimeout&) {
                 has_timeouts = true;
                 const bool warmup = round < runner.warmups();
                 const unsigned completed = warmup ? 0u : round - runner.warmups();
                 timeout_table.add_row({kind, std::to_string(h), std::to_string(e), std::to_string(instance_seed), path, verdict_text(),
-                    std::to_string(l), std::to_string(split), std::to_string(requested), std::to_string(diagnostics), std::to_string(width),
-                    std::to_string(donation_limit), std::to_string(timeout_ms), warmup ? "yes" : "no",
-                    std::to_string(completed), std::to_string(n)});
+                                       std::to_string(l), std::to_string(split), std::to_string(requested), std::to_string(diagnostics), std::to_string(width),
+                                       std::to_string(donation_limit), std::to_string(timeout_ms), warmup ? "yes" : "no",
+                                       std::to_string(completed), std::to_string(n)});
                 LOGGING_PRINTLN("TIMEOUT: " << configuration.label())
                 runner.configuration_completed(configuration);
                 return;
@@ -349,7 +343,7 @@ int main(int argc, const char* argv[]) {
             if (work_output) {
                 has_work = true;
                 std::vector<std::string> row{kind, std::to_string(h), std::to_string(e), std::to_string(instance_seed), path, expected_text, std::to_string(l),
-                    std::to_string(split), std::to_string(requested), std::to_string(n), std::to_string(width), std::to_string(donation_limit), std::to_string(timeout_ms)};
+                                             std::to_string(split), std::to_string(requested), std::to_string(n), std::to_string(width), std::to_string(donation_limit), std::to_string(timeout_ms)};
                 for (const auto& metric: work_samples) {
                     row.push_back(Bench::Table::number(Bench::summarize(metric).median));
                 }

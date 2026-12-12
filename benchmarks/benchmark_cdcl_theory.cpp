@@ -30,9 +30,10 @@
 #include <stdexcept>
 #include <string>
 
-#include "ariadne-benchmarking.hpp"
 #include "cdcl_benchmark_deadline.hpp"
 #include "cdcl_benchmark_theory.hpp"
+
+#include "ariadne-benchmarking.hpp"
 
 using namespace Ariadne;
 using namespace Ariadne::CdclBenchmark;
@@ -59,9 +60,7 @@ int main(int argc, const char* argv[]) {
         report.set_parameter_header(matrix.header());
         report.set_dimension_columns({{"Side"}, {"Atoms"}, {"Seed"}, {"Planted"}, {"Eager"}, {"Expected"}, {"Samples"}, {"Timeout (ms)"}});
         report.set_table_options(Bench::TableOptions::ruled());
-        Bench::Table work({{"Side"}, {"Atoms"}, {"Seed"}, {"Planted"}, {"Eager"}, {"Expected"}, {"Samples"}, {"Timeout (ms)"},
-                           {"Calls"}, {"Scans"}, {"Points"}, {"Evaluations"}, {"Theory conflicts"},
-                           {"Decisions"}, {"Boolean conflicts"}, {"Theory learned"}, {"Scan (ns)"}},
+        Bench::Table work({{"Side"}, {"Atoms"}, {"Seed"}, {"Planted"}, {"Eager"}, {"Expected"}, {"Samples"}, {"Timeout (ms)"}, {"Calls"}, {"Scans"}, {"Points"}, {"Evaluations"}, {"Theory conflicts"}, {"Decisions"}, {"Boolean conflicts"}, {"Theory learned"}, {"Scan (ns)"}},
                           Bench::TableOptions::ruled());
         bool any_completed = false;
         matrix.for_each([&](const Bench::Configuration& configuration) {
@@ -80,9 +79,9 @@ int main(int argc, const char* argv[]) {
             }
             const auto expected = reference ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT;
             const std::vector<std::string> dimensions{std::to_string(instance.side),
-                std::to_string(instance.atoms.size()), std::to_string(configuration.value(seed)),
-                std::to_string(p), std::to_string(e), reference ? "SAT" : "UNSAT",
-                std::to_string(n), std::to_string(limit)};
+                                                      std::to_string(instance.atoms.size()), std::to_string(configuration.value(seed)),
+                                                      std::to_string(p), std::to_string(e), reference ? "SAT" : "UNSAT",
+                                                      std::to_string(n), std::to_string(limit)};
             std::optional<Deadline> deadline;
             std::optional<GridTheory> theory;
             std::optional<CdclSolver> solver;
@@ -91,20 +90,15 @@ int main(int argc, const char* argv[]) {
             unsigned round = 0u;
             runner.configuration_started(configuration);
             try {
-                const auto durations = runner.run(configuration.label(), n,
-                    [&] {
+                const auto durations = runner.run(configuration.label(), n, [&] {
                         solver.reset();
                         theory.reset();
-                        deadline.emplace(limit);
-                    },
-                    [&] {
+                        deadline.emplace(limit); }, [&] {
                         theory.emplace(instance, e != 0u, deadline->token());
                         solver.emplace(instance.atoms.size(), instance.clauses);
                         status = solver->solve(&*theory, [&](const CdclAssignment&) {
                             return theory->witness ? CdclCompletionStatus::CERTIFIED : CdclCompletionStatus::UNKNOWN;
-                        });
-                    },
-                    [&] {
+                        }); }, [&] {
                         deadline.reset();
                         if (status != expected ||
                             (status == CdclSolveStatus::SAT && (not theory->witness ||
@@ -124,8 +118,7 @@ int main(int argc, const char* argv[]) {
                                 measurements[i].add(values[i]);
                             }
                         }
-                        ++round;
-                    });
+                        ++round; });
                 report.add_row(dimensions, Bench::summarize(durations));
                 auto row = dimensions;
                 for (const auto& measurement: measurements) {

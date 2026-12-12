@@ -75,7 +75,9 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
     Void test_cdcl_portfolio() {
         // This formula previously watched x1 twice and could reach a conflict
         // with two occurrences of the same unreasoned decision literal.
-        const std::vector<Clause> repeated{{BooleanLiteral(1u), BooleanLiteral(1u), BooleanLiteral(0u)}};
+        const std::vector<Clause> repeated{
+            {BooleanLiteral(1u), BooleanLiteral(1u), BooleanLiteral(0u)}
+        };
         CdclSolver sequential(2u, repeated);
         ARIADNE_TESTING_PROVE(sequential.solve() == CdclSolveStatus::SAT);
         const auto repeated_model = sequential.assignment();
@@ -98,7 +100,7 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                 Bool expected_sat = false;
                 for (SizeType bits = 0u; bits < 16u; ++bits) {
                     Bool all = true;
-                    for (const auto& clause: clauses) {
+                    for (const auto &clause: clauses) {
                         Bool any = false;
                         for (auto literal: clause) {
                             any = any or ((((bits >> literal.variable()) & 1u) != 0u) == literal.positive());
@@ -112,7 +114,7 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                 ARIADNE_TESTING_PROVE(result.winning_lane.has_value());
                 if (expected_sat) {
                     ARIADNE_TESTING_PROVE(result.assignment.size() == 4u);
-                    for (const auto& clause: clauses) {
+                    for (const auto &clause: clauses) {
                         Bool any = false;
                         for (auto literal: clause) {
                             any = any or (result.assignment[literal.variable()] == std::optional<Bool>(literal.positive()));
@@ -127,7 +129,7 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                 ARIADNE_TESTING_PROVE(dynamic.donations <= 8u);
                 if (expected_sat) {
                     ARIADNE_TESTING_PROVE(dynamic.assignment.size() == 4u);
-                    for (const auto& clause: clauses) {
+                    for (const auto &clause: clauses) {
                         Bool any = false;
                         for (auto literal: clause) {
                             any = any or (dynamic.assignment[literal.variable()] == std::optional<Bool>(literal.positive()));
@@ -143,7 +145,7 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                     ARIADNE_TESTING_PROVE(partitioned.status == (expected_sat ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT));
                     if (expected_sat) {
                         ARIADNE_TESTING_PROVE(partitioned.assignment.size() == 4u);
-                        for (const auto& clause: clauses) {
+                        for (const auto &clause: clauses) {
                             Bool any = false;
                             for (auto literal: clause) {
                                 any = any or (partitioned.assignment[literal.variable()] == std::optional<Bool>(literal.positive()));
@@ -161,24 +163,24 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                     CdclAssignment shared_model;
                     if (strategy == 0u) {
                         auto shared = solve_cdcl_portfolio(pool, 4u, clauses, 0u,
-                            std::numeric_limits<SizeType>::max(), {}, nullptr, 3u);
+                                                           std::numeric_limits<SizeType>::max(), {}, nullptr, 3u);
                         shared_status = shared.status;
                         shared_model = std::move(shared.assignment);
                     } else if (strategy == 1u) {
                         auto shared = solve_cdcl_partitioned(pool, 4u, clauses, 2u, 0u,
-                            std::numeric_limits<SizeType>::max(), {}, nullptr, 3u);
+                                                             std::numeric_limits<SizeType>::max(), {}, nullptr, 3u);
                         shared_status = shared.status;
                         shared_model = std::move(shared.assignment);
                     } else {
                         auto shared = solve_cdcl_adaptive_partitioned(pool, 4u, clauses, 3u, 0u,
-                            std::numeric_limits<SizeType>::max(), {}, nullptr, 3u);
+                                                                      std::numeric_limits<SizeType>::max(), {}, nullptr, 3u);
                         shared_status = shared.status;
                         shared_model = std::move(shared.assignment);
                     }
                     ARIADNE_TESTING_PROVE(shared_status == (expected_sat ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT));
                     if (expected_sat) {
                         ARIADNE_TESTING_PROVE(shared_model.size() == 4u);
-                        for (const auto& clause: clauses) {
+                        for (const auto &clause: clauses) {
                             Bool any = false;
                             for (auto literal: clause) {
                                 any = any or (shared_model[literal.variable()] == std::optional<Bool>(literal.positive()));
@@ -194,7 +196,7 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                     ARIADNE_TESTING_PROVE(adaptive.status == (expected_sat ? CdclSolveStatus::SAT : CdclSolveStatus::UNSAT));
                     if (expected_sat) {
                         ARIADNE_TESTING_PROVE(adaptive.assignment.size() == 4u);
-                        for (const auto& clause: clauses) {
+                        for (const auto &clause: clauses) {
                             Bool any = false;
                             for (auto literal: clause) {
                                 any = any or (adaptive.assignment[literal.variable()] == std::optional<Bool>(literal.positive()));
@@ -214,7 +216,7 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
             std::stop_source stop;
             stop.request_stop();
             const auto cancelled = solve_cdcl_portfolio(pool, 1u, empty, 0u,
-                std::numeric_limits<SizeType>::max(), stop.get_token());
+                                                        std::numeric_limits<SizeType>::max(), stop.get_token());
             ARIADNE_TESTING_PROVE(cancelled.status == CdclSolveStatus::UNKNOWN);
             ARIADNE_TESTING_PROVE(not cancelled.winning_lane.has_value());
             CdclSolver cancelled_solver(1u, empty);
@@ -233,9 +235,7 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                 // All earlier prefixes can be UNSAT; a single SAT prefix must
                 // still win, and its model must satisfy the original formula.
                 const std::vector<Clause> last_prefix{
-                    {BooleanLiteral(0u)}, {BooleanLiteral(1u)},
-                    {BooleanLiteral(2u)}, {BooleanLiteral(3u)}
-                };
+                    {BooleanLiteral(0u)}, {BooleanLiteral(1u)}, {BooleanLiteral(2u)}, {BooleanLiteral(3u)}};
                 const auto sat = solve_cdcl_partitioned(pool, 4u, last_prefix, depth);
                 ARIADNE_TESTING_PROVE(sat.status == CdclSolveStatus::SAT);
                 ARIADNE_TESTING_PROVE(sat.assignment == CdclAssignment({true, true, true, true}));
@@ -263,12 +263,12 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
             ARIADNE_TESTING_PROVE(zero.assignment.empty());
             ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument, solve_cdcl_partitioned(pool, 0u, empty, 1u));
             ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
-                solve_cdcl_partitioned(pool, std::numeric_limits<SizeType>::digits, empty,
-                    std::numeric_limits<SizeType>::digits));
+                                          solve_cdcl_partitioned(pool, std::numeric_limits<SizeType>::digits, empty,
+                                                                 std::numeric_limits<SizeType>::digits));
             std::stop_source stop;
             stop.request_stop();
             const auto cancelled = solve_cdcl_partitioned(pool, 4u, empty, 4u, 0u,
-                std::numeric_limits<SizeType>::max(), stop.get_token());
+                                                          std::numeric_limits<SizeType>::max(), stop.get_token());
             ARIADNE_TESTING_PROVE(cancelled.status == CdclSolveStatus::UNKNOWN);
             ARIADNE_TESTING_PROVE(cancelled.unsatisfiable_partitions == 0u);
             ARIADNE_TESTING_PROVE(not cancelled.winning_partition.has_value());
@@ -324,7 +324,7 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
             };
             CdclWorkStatistics work;
             const auto scheduled = solve_cdcl_adaptive_partitioned(pool, 4u, late_unsat, 3u, 0u,
-                std::numeric_limits<SizeType>::max(), {}, &work);
+                                                                   std::numeric_limits<SizeType>::max(), {}, &work);
             ARIADNE_TESTING_PROVE(scheduled.status == CdclSolveStatus::UNSAT);
             ARIADNE_TESTING_PROVE(scheduled.partition_count == 3u);
             ARIADNE_TESTING_PROVE(scheduled.unsatisfiable_partitions == 3u);
@@ -335,11 +335,11 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
             ARIADNE_TESTING_PROVE(work.conflicts > 0u && work.propagations > 0u);
             ARIADNE_TESTING_PROVE(work.longest_search_time <= work.construction_time + work.search_time);
             const auto fixed = solve_cdcl_partitioned(pool, 4u, late_unsat, 2u, 0u,
-                std::numeric_limits<SizeType>::max(), {}, &work);
+                                                      std::numeric_limits<SizeType>::max(), {}, &work);
             ARIADNE_TESTING_PROVE(fixed.status == CdclSolveStatus::UNSAT);
             ARIADNE_TESTING_PROVE(work.searches == 4u && work.unsat == 4u);
             const auto portfolio = solve_cdcl_portfolio(pool, 4u, late_unsat, 1u,
-                std::numeric_limits<SizeType>::max(), {}, &work);
+                                                        std::numeric_limits<SizeType>::max(), {}, &work);
             ARIADNE_TESTING_PROVE(portfolio.status == CdclSolveStatus::UNSAT);
             ARIADNE_TESTING_PROVE(work.searches == 1u && work.unsat == 1u);
             ARIADNE_TESTING_PROVE(work.decisions == portfolio.statistics.boolean_decisions);
@@ -347,11 +347,11 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
             ARIADNE_TESTING_PROVE(work.conflicts == portfolio.statistics.boolean_conflicts);
 
             ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
-                solve_cdcl_adaptive_partitioned(pool, 4u, empty, 0u));
+                                          solve_cdcl_adaptive_partitioned(pool, 4u, empty, 0u));
             std::stop_source stop;
             stop.request_stop();
             const auto cancelled = solve_cdcl_adaptive_partitioned(pool, 4u, empty, 8u, 0u,
-                std::numeric_limits<SizeType>::max(), stop.get_token(), &work);
+                                                                   std::numeric_limits<SizeType>::max(), stop.get_token(), &work);
             ARIADNE_TESTING_PROVE(work.searches == 0u && work.conflicts == 0u);
             ARIADNE_TESTING_PROVE(cancelled.status == CdclSolveStatus::UNKNOWN);
             ARIADNE_TESTING_PROVE(cancelled.propagation_probes == 0u);
@@ -387,13 +387,13 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
             {BooleanLiteral(1u, false), BooleanLiteral(2u, false)}
         };
         const auto fixed = solve_cdcl_partitioned(serial, 3u, unsat_formula, 1u, 1u,
-                                                   unlimited, {}, &work, 1u);
+                                                  unlimited, {}, &work, 1u);
         ARIADNE_TESTING_PROVE(fixed.status == CdclSolveStatus::UNSAT);
         ARIADNE_TESTING_PROVE(fixed.unsatisfiable_partitions == 2u);
         ARIADNE_TESTING_PROVE(work.shared_published > 0u && work.shared_imported > 0u);
         ARIADNE_TESTING_PROVE(work.decisions == 1u);
         const auto unshared = solve_cdcl_partitioned(serial, 3u, unsat_formula, 1u, 1u,
-                                                      unlimited, {}, &work);
+                                                     unlimited, {}, &work);
         ARIADNE_TESTING_PROVE(unshared.status == CdclSolveStatus::UNSAT);
         ARIADNE_TESTING_PROVE(work.shared_published == 0u && work.shared_imported == 0u);
         ARIADNE_TESTING_PROVE(work.decisions == 2u);
@@ -419,7 +419,7 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
             for (SizeType limit: {0u, 1u, 8u}) {
                 CdclWorkStatistics work;
                 const auto sat = solve_cdcl_dynamic_partitioned(pool, 3u, conditional,
-                    limit, 0u, unlimited, {}, &work);
+                                                                limit, 0u, unlimited, {}, &work);
                 ARIADNE_TESTING_PROVE(sat.status == CdclSolveStatus::SAT);
                 ARIADNE_TESTING_PROVE(sat.assignment.size() == 3u);
                 ARIADNE_TESTING_PROVE(sat.assignment[0u] == std::optional<Bool>(true));
@@ -431,7 +431,7 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
                     ARIADNE_TESTING_PROVE(sat.donations > 0u);
                 }
                 const auto unsat = solve_cdcl_dynamic_partitioned(pool, 6u, late_unsat,
-                    limit, 0u, unlimited, {}, &work);
+                                                                  limit, 0u, unlimited, {}, &work);
                 ARIADNE_TESTING_PROVE(unsat.status == CdclSolveStatus::UNSAT);
                 ARIADNE_TESTING_PROVE(unsat.unsatisfiable_jobs == unsat.donations + 1u);
                 ARIADNE_TESTING_PROVE(unsat.started_jobs == unsat.unsatisfiable_jobs);
@@ -451,12 +451,12 @@ class TestCdclSolver : public Ariadne::Testing::ContextFixture {
             std::stop_source stop;
             stop.request_stop();
             const auto cancelled = solve_cdcl_dynamic_partitioned(pool, 6u, late_unsat,
-                8u, 0u, unlimited, stop.get_token());
+                                                                  8u, 0u, unlimited, stop.get_token());
             ARIADNE_TESTING_PROVE(cancelled.status == CdclSolveStatus::UNKNOWN);
             ARIADNE_TESTING_PROVE(cancelled.started_jobs == 0u);
             const std::vector<Clause> invalid{{BooleanLiteral(6u)}};
             ARIADNE_TESTING_EXPECT_THROWS(std::out_of_range,
-                solve_cdcl_dynamic_partitioned(pool, 6u, invalid, 8u));
+                                          solve_cdcl_dynamic_partitioned(pool, 6u, invalid, 8u));
         }
     }
 

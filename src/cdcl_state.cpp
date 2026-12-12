@@ -353,7 +353,7 @@ std::vector<BooleanLiteral> CdclState::_resolve_on_variable(
 }
 
 CdclState::ConflictAnalysis CdclState::_analyze_boolean_conflict(SizeType conflict_clause_index,
-                                     std::vector<SizeType>* proof_sources) {
+                                                                 std::vector<SizeType>* proof_sources) {
     if (proof_sources != nullptr) {
         proof_sources->clear();
         proof_sources->push_back(conflict_clause_index);

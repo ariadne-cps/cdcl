@@ -29,10 +29,12 @@
 #include <condition_variable>
 #include <mutex>
 #include <sstream>
-#include "../benchmarks/cdcl_benchmark_theory.hpp"
+
 #include "../benchmarks/cdcl_benchmark_deadline.hpp"
 #include "../benchmarks/cdcl_benchmark_instances.hpp"
+#include "../benchmarks/cdcl_benchmark_theory.hpp"
 #include "logging/test_runner.hpp"
+
 #include "ariadne-testing.hpp"
 
 using namespace Ariadne;
@@ -55,7 +57,7 @@ bool exhaustive_sat(const Instance& instance) {
     }
     return false;
 }
-}
+} // namespace
 
 class TestCdclBenchmarkInstances : public Ariadne::Testing::ContextFixture {
   public:
@@ -138,8 +140,13 @@ class TestCdclBenchmarkInstances : public Ariadne::Testing::ContextFixture {
             }
         }
         // Identical polynomial atoms cannot have opposite truth values.
-        const GridAtom atom{{0, 0, 0, 1, 0, -2}};
-        const GridInstance instance{5u, {atom, atom, atom}, {}};
+        const GridAtom atom{
+            {0, 0, 0, 1, 0, -2}
+        };
+        const GridInstance instance{
+            5u, {atom, atom, atom},
+             {}
+        };
         GridTheory eager(instance, true);
         GridTheory lazy(instance, false);
         const CdclAssignment partial{true, false, std::nullopt};
@@ -166,8 +173,8 @@ class TestCdclBenchmarkInstances : public Ariadne::Testing::ContextFixture {
         ARIADNE_TESTING_PROVE(instance.clauses[2u].empty());
         ARIADNE_TESTING_PROVE(not exhaustive_sat(instance));
         for (const char* malformed: {"1 0\n", "p cnf 2 1\n3 0\n",
-                                      "p cnf 2 1\n1\n", "p cnf 2 2\n1 0\n",
-                                      "p cnf -1 0\n", "p cnf 2 0\n1 0\n"}) {
+                                     "p cnf 2 1\n1\n", "p cnf 2 2\n1 0\n",
+                                     "p cnf -1 0\n", "p cnf 2 0\n1 0\n"}) {
             std::istringstream bad(malformed);
             ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument, read_dimacs(bad));
         }

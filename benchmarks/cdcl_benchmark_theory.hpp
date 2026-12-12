@@ -49,7 +49,8 @@ struct GridAtom {
     bool evaluate(std::int64_t x, std::int64_t y) const {
         const auto& c = coefficients;
         return c[0] * x * x + c[1] * x * y + c[2] * y * y +
-               c[3] * x + c[4] * y + c[5] >= 0;
+                   c[3] * x + c[4] * y + c[5] >=
+               0;
     }
 };
 
@@ -113,7 +114,7 @@ inline GridInstance make_grid_instance(unsigned side, unsigned atoms, unsigned s
         const std::int64_t y = static_cast<std::int64_t>(rng() % side);
         const auto& c = atom.coefficients;
         // Select a threshold at a seeded point so atoms are not all constant.
-        atom.coefficients[5] = -(c[0]*x*x + c[1]*x*y + c[2]*y*y + c[3]*x + c[4]*y);
+        atom.coefficients[5] = -(c[0] * x * x + c[1] * x * y + c[2] * y * y + c[3] * x + c[4] * y);
         result.atoms.push_back(atom);
     }
     result.clauses = make_random_3sat(atoms, false, false, seed).clauses;

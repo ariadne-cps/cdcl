@@ -74,7 +74,6 @@ inline std::vector<BooleanClause> make_pigeonhole(SizeType pigeons, SizeType hol
     return clauses;
 }
 
-
 // Connected cubic graph: cycle on 2*size vertices plus a seeded perfect
 // matching between its halves. At most two rotations collide with cycle
 // edges, so a valid rotation exists for size >= 3.
@@ -196,7 +195,7 @@ inline Instance read_dimacs(std::istream& input) {
     while (std::getline(input, line)) {
         std::istringstream stream(line);
         std::string token;
-        if (not (stream >> token) || token == "c") {
+        if (not(stream >> token) || token == "c") {
             continue;
         }
         if (token == "%") {
@@ -207,7 +206,7 @@ inline Instance read_dimacs(std::istream& input) {
             std::string extra;
             long long variable_count = 0;
             long long clause_count = 0;
-            if (header_seen || not (stream >> format >> variable_count >> clause_count) ||
+            if (header_seen || not(stream >> format >> variable_count >> clause_count) ||
                 format != "cnf" || (stream >> extra) || variable_count < 0 ||
                 variable_count > std::numeric_limits<Int>::max() || clause_count < 0 ||
                 static_cast<unsigned long long>(clause_count) > std::numeric_limits<SizeType>::max()) {
@@ -225,7 +224,7 @@ inline Instance read_dimacs(std::istream& input) {
             std::istringstream literal_stream(token);
             Int literal = 0;
             char extra;
-            if (not (literal_stream >> literal) || (literal_stream >> extra)) {
+            if (not(literal_stream >> literal) || (literal_stream >> extra)) {
                 throw std::invalid_argument("Invalid DIMACS literal");
             }
             if (literal == 0) {

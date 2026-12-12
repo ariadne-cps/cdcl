@@ -157,7 +157,7 @@ class CdclState {
     /** @brief Compute a first-UIP learned clause and its backjump level. */
     //! Optionally collect the clause indices used by the resolution proof.
     ConflictAnalysis _analyze_boolean_conflict(SizeType conflict_clause_index,
-                                                std::vector<SizeType>* proof_sources = nullptr);
+                                               std::vector<SizeType>* proof_sources = nullptr);
 
     /** @brief Select the next unassigned Boolean variable. */
     SizeType _next_unassigned_variable() const;
